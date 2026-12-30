@@ -240,7 +240,8 @@ not found, 405 not a GET, 500 unreadable database, 503 no graph yet.
   commands above, it does not apply waiting events; hooks do that.
 - Refuses any request with an unexpected `Host` or `Origin`, or that the browser
   marks as coming from another site. So the page must be served from the same
-  address, which is what `--static` is for.
+  address, which is what `--static` is for. Links from other sites may open the
+  page itself, but never `/api/`.
 - Pages may load only their own files. Inline scripts and CDNs are blocked;
   inline styles are allowed.
 - There is no login. Any program running on this computer, including under

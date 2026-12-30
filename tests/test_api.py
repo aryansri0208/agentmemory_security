@@ -98,6 +98,16 @@ class ApiTest(unittest.TestCase):
         self.assertIsNone(headers["Access-Control-Allow-Origin"])
         self.assertEqual(headers["Cross-Origin-Resource-Policy"], "same-origin")
 
+    def test_links_from_other_sites_open_only_the_page(self):
+        self.fill()
+        link = {"Sec_Fetch_Site": "cross-site", "Sec_Fetch_Mode": "navigate", "Sec_Fetch_Dest": "document"}
+        self.assertEqual(self.ask("/", **link)[0], 200)
+        self.assertEqual(self.ask("/api/graph", **link)[0], 403)
+        self.assertEqual(self.ask("/", host="evil.example", **link)[0], 403)
+        self.assertEqual(self.ask("/", Origin="https://evil.example", **link)[0], 403)
+        for change in ({"Sec_Fetch_Dest": "iframe"}, {"Sec_Fetch_Mode": "no-cors", "Sec_Fetch_Dest": "script"}):
+            self.assertEqual(self.ask("/", **{**link, **change})[0], 403, change)
+
     def test_only_listens_on_this_computer(self):
         self.assertEqual(self.server.server_address[0], "127.0.0.1")
 

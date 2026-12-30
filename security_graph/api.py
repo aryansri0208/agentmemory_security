@@ -37,8 +37,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         try:
-            self._check_caller()
             url = urlsplit(self.path)
+            self._check_caller(is_api=url.path.startswith("/api/"))
             if url.path.startswith("/api/"):
                 kind, body = "application/json", json.dumps(self._api(url)).encode()
             else:
@@ -56,7 +56,7 @@ class Handler(BaseHTTPRequestHandler):
 
     do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = _refuse
 
-    def _check_caller(self):
+    def _check_caller(self, is_api):
         port = self.server.server_address[1]
         names = [f"{HOST}:{port}", f"localhost:{port}"]
         hosts = self.headers.get_all("Host") or []
@@ -66,7 +66,10 @@ class Handler(BaseHTTPRequestHandler):
             if origin.lower() != "http://" + hosts[0].lower():
                 raise Problem(403, "unexpected origin")
         # Images and scripts on other sites send no Origin, but browsers do send this.
-        if self.headers.get("Sec-Fetch-Site", "none") not in ("same-origin", "none"):
+        # Following a link to the page is fine: its files hold no memory data.
+        opening_page = (not is_api and self.headers.get("Sec-Fetch-Mode") == "navigate"
+                        and self.headers.get("Sec-Fetch-Dest") == "document")
+        if self.headers.get("Sec-Fetch-Site", "none") not in ("same-origin", "none") and not opening_page:
             raise Problem(403, "unexpected origin")
 
     def _api(self, url):
