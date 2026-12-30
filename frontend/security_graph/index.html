@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Memory security graph</title>
+<link rel="stylesheet" href="style.css">
+<script src="vendor/cytoscape.min.js" defer></script>
+<script src="main.js" type="module"></script>
+</head>
+<body>
+<header>
+  <h1>Memory security graph</h1>
+  <label>Project <select id="project"><option value="">All projects</option></select></label>
+  <label>Dates <select id="dates">
+    <option value="0">All time</option><option value="1">Last 24 hours</option>
+    <option value="7">Last 7 days</option><option value="30">Last 30 days</option>
+  </select></label>
+  <div class="search">
+    <input id="search" type="search" placeholder="Find an item" aria-label="Find an item" autocomplete="off">
+    <ul id="results" hidden></ul>
+  </div>
+  <span id="count" role="status"></span>
+</header>
+<main>
+  <section class="stage" aria-label="Graph">
+    <div id="columns" aria-hidden="true"></div>
+    <div id="graph"></div>
+    <p id="message" role="status">Loading…</p>
+    <div class="zoom">
+      <button id="regroup" hidden>Group files again</button>
+      <button id="zoom-out" aria-label="Zoom out">−</button>
+      <button id="zoom-in" aria-label="Zoom in">+</button>
+      <button id="fit">Fit</button>
+    </div>
+  </section>
+  <aside id="details" aria-label="Details"></aside>
+</main>
+<footer>
+  <div class="time">
+    <label for="time">Time</label>
+    <input id="time" type="range" min="0" max="0" value="0">
+    <output id="time-label" for="time"></output>
+  </div>
+  <div id="legend"></div>
+</footer>
+</body>
+</html>
