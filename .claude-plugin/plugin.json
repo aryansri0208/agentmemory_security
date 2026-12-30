@@ -1,0 +1,6 @@
+{
+  "name": "agent-memory-security",
+  "version": "0.1.0",
+  "description": "Keeps a private, local graph of what shaped Claude Code's memories and what they could affect.",
+  "author": { "name": "Agent Memory Security" }
+}
