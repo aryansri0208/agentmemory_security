@@ -653,9 +653,10 @@ class BuildTest(unittest.TestCase):
             one, two = build.build(Path(tmp) / "1.mcpb"), build.build(Path(tmp) / "2.mcpb")
             self.assertEqual(one.read_bytes(), two.read_bytes())
             names = zipfile.ZipFile(one).namelist()
-        self.assertIn("frontend/security_graph/index.html", names)
+        for name in ("frontend/security_graph/index.html", "LICENSE", "frontend/security_graph/vendor/cytoscape.LICENSE"):
+            self.assertIn(name, names)
         for name in names:
-            self.assertRegex(name, r"^(manifest\.json|adapters/claude_chat\.py|skills/graph/server\.py"
+            self.assertRegex(name, r"^(manifest\.json|LICENSE|adapters/claude_chat\.py|skills/graph/server\.py"
                                    r"|security_graph/\w+\.py|frontend/security_graph/(vendor/)?[\w.]+)$")
         manifest = json.loads((build.ROOT / "desktop/manifest.json").read_text())
         self.assertEqual(manifest["version"], claude_chat.VERSION)

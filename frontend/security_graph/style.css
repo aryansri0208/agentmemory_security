@@ -50,7 +50,7 @@ main { flex: 1; min-height: 0; display: flex; }
   color: var(--text-2); font-size: 13px; font-weight: 600;
 }
 #message { position: absolute; inset: 40% 0 auto; text-align: center; color: var(--text-2); pointer-events: none; }
-#note { position: absolute; left: 16px; bottom: 14px; right: 260px; margin: 0; color: var(--text-2); font-size: 13px; pointer-events: none; }
+#note { position: absolute; left: 0; bottom: 0; padding: 8px 16px 14px; background: var(--surface); right: 260px; margin: 0; color: var(--text-2); font-size: 13px; pointer-events: none; }
 .zoom { position: absolute; right: 12px; bottom: 12px; display: flex; gap: 6px; }
 
 #details {

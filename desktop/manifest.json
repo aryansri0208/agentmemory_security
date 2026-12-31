@@ -6,6 +6,7 @@
   "description": "Shows Claude's saved memories about you as a private security graph on this Mac.",
   "long_description": "Ask Claude to \"import your memories into my memory graph\". Claude lists its saved memories, you confirm in a dialog, and the graph opens in your browser. Everything is kept on this Mac, and known secret formats are masked before saving. Ask again to update it, or ask Claude to open your memory graph.\n\nNeeds Apple's command line tools, which provide Python 3.",
   "author": { "name": "Agent Memory Security" },
+  "license": "MIT",
   "server": {
     "type": "python",
     "entry_point": "adapters/claude_chat.py",

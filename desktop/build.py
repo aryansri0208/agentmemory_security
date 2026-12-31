@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "dist" / "agent-memory-security.mcpb"
-FILES = ("adapters/claude_chat.py", "skills/graph/server.py", "security_graph/*.py", "frontend/security_graph/*.*",
+FILES = ("LICENSE", "adapters/claude_chat.py", "skills/graph/server.py", "security_graph/*.py", "frontend/security_graph/*.*",
          "frontend/security_graph/vendor/*")
 
 

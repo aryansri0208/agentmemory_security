@@ -140,6 +140,16 @@ CHAT_LINKS = {
     "bread": ["sourdough-starter", "baking-times"], "spanish-progress": ["spanish-verbs", "lesson-schedule"],
     "oslo-trip": ["norwegian-basics", "packing-list"], "post-ideas": ["planting-calendar-and-frost-dates"],
 }
+# A few memories read like real ones: description, another name for it, and text. The rest only need to exist.
+CHAT_NOTES = {
+    "overview": ("A phone app that tells you what to plant each week", "garden app",
+                 "## What it does\n\nSuggests **what to plant this week**, based on the last frost date.\n\n"
+                 "- Works offline, so it can be used outside\n- Sends one reminder a day at most\n- Data is kept in `garden.db`\n\n## Related"),
+    "bread": ("A weekend loaf that works in a small oven", "weekend loaf",
+              "## Method\n\n- Mix the dough on Friday evening\n- Bake **40 minutes** with the lid on\n\n## Related"),
+    "oslo-trip": ("Plans for a long weekend in Oslo", "Norway weekend",
+                  "## Plan\n\n- Take the train from the airport\n- Leave **Sunday** free for a walk\n\n## Related"),
+}
 
 
 def chat_memories():
@@ -147,16 +157,18 @@ def chat_memories():
     for i, (name, path) in enumerate(paths.items()):
         words = name.replace("-", " ")
         sources = "chat, cowork" if i in (3, 17) else "chat, backfill" if i == 30 else "backfill" if i > 42 else ("cowork", "chat")[i % 2]
+        about, alias, notes = CHAT_NOTES.get(name, (f"What I know about {words}", f"my {words}",
+            f"## Notes\n\nMade-up notes about **{words}**.\n\n- First made-up point\n- Second point, with `some code`"))
         links = "".join(f"\n- See [[{paths[t]}]]" for t in CHAT_LINKS.get(name, []))
-        body = f"## Notes\n\nMade-up notes about **{words}**.\n\n- First made-up point\n- Second point, with `some code`{links}"
+        body = notes + ("\n" if name in CHAT_NOTES else "") + links
         if name == "design-decisions":
             body += "\n\n<script>alert('escaping is broken')</script> [a link](https://notes.example/page)\n\n" + "A long made-up paragraph. " * 180
         if name == "setup":  # clearly different, so an import cannot mistake it for another memory
             body = "The old machine ran out of space often. Backups went to a blue external drive kept in the hallway cupboard."
         if name == "publishing-steps":
             body += f"\n\nPublish with the token {FAKE_TOKEN}."
-        yield path, (f"---\nname: {name}\ndescription: What I know about {words}.\nsources: [{sources}]\n"
-                     f"aliases:\n  - my {words}\n---\n\n{body}")
+        yield path, (f"---\nname: {name}\ndescription: {about}.\nsources: [{sources}]\n"
+                     f"aliases:\n  - {alias}\n---\n\n{body}")
 
 
 def build_chat(folder, now=None):
