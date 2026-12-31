@@ -27,10 +27,10 @@ Linux has not been tested. The plugin may work there, but it can't open your bro
 
 ## Claude Code plugin
 
-**Install.** In Terminal, with `GITHUB-OWNER` replaced by the account name in this page's address:
+**Install.** In Terminal:
 
 ```
-claude plugin marketplace add GITHUB-OWNER/agentmemory_security
+claude plugin marketplace add aryansri0208/agentmemory_security
 claude plugin install agent-memory-security@memory-graph
 ```
 
