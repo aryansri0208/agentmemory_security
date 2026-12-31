@@ -11,11 +11,13 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from security_graph import projects
+
 ROOT = Path(__file__).resolve().parent.parent
 HOOK = ROOT / "adapters" / "claude_code.py"
 
 
-class HookTest(unittest.TestCase):
+class HookBase(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -26,6 +28,7 @@ class HookTest(unittest.TestCase):
         self.data = self.home / "data"
         self.memory = self.folder_for(self.repo)
         self.memory.mkdir(parents=True)
+        projects.choose(self.data, str(self.repo), True)
 
     def git(self, *args):
         subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t.example", *args], cwd=self.repo,
@@ -41,10 +44,10 @@ class HookTest(unittest.TestCase):
         os.utime(path, (time.time() - 9999,) * 2)
         return str(path)
 
-    def hook(self, name=None, raw=None, cwd=None, session="s1", detached=False, **fields):
+    def hook(self, name=None, raw=None, cwd=None, session="s1", detached=False, env=None, **fields):
         payload = raw if raw is not None else json.dumps(
             {"hook_event_name": name, "session_id": session, "cwd": str(cwd or self.repo), **fields})
-        env = {"HOME": str(self.home), "PATH": os.environ["PATH"], "CLAUDE_PLUGIN_DATA": str(self.data)}
+        env = {"HOME": str(self.home), "PATH": os.environ["PATH"], "CLAUDE_PLUGIN_DATA": str(self.data), **(env or {})}
         if not detached:
             env["MEMORY_GRAPH_FOREGROUND"] = "1"
         r = subprocess.run([sys.executable, "-I", str(HOOK)], input=payload, env=env, capture_output=True,
@@ -69,30 +72,17 @@ class HookTest(unittest.TestCase):
         log = self.data / "errors.log"
         return log.read_text() if log.exists() else ""
 
-    def test_first_hook_imports_every_project(self):
+
+class HookTest(HookBase):
+    def test_first_hook_imports_only_the_chosen_project(self):
         self.old("MEMORY.md", "- [Style](style.md)")
         self.old("style.md", "Use tabs.")
         self.old("other.md", "Other project.", self.home / ".claude/projects/-elsewhere/memory")
         self.hook("Stop")
         labels = {n["label"] for n in self.cli("export")["nodes"]}
-        self.assertEqual(labels, {"MEMORY.md", "style", "other", "Unknown origin"})
+        self.assertEqual(labels, {"MEMORY.md", "style", "Unknown origin"})
         self.assertEqual(self.cli("status")["pending"], 0)
         self.assertEqual(self.errors(), "")
-
-    def test_interrupted_baseline_continues(self):
-        self.old("a.md", "A.")
-        self.old("b.md", "B.", self.home / ".claude/projects/-elsewhere/memory")
-        self.hook("Stop")
-        db = sqlite3.connect(self.data / "graph.db")  # as if it stopped after the first folder
-        folder = str(self.home / ".claude/projects/-elsewhere/memory")
-        db.executescript(f"DELETE FROM meta WHERE key IN ('baseline', 'baseline:{folder}', 'applied');"
-                         f"DELETE FROM memory_versions WHERE path LIKE '{folder}%';"
-                         f"DELETE FROM events WHERE subject LIKE '{folder}%';"
-                         f"DELETE FROM memory_files WHERE path LIKE '{folder}%'; DELETE FROM links; DELETE FROM nodes;")
-        db.close()
-        self.hook("Stop")
-        s = self.cli("status")
-        self.assertEqual((s["memories"], s["events"], s["pending"]), (2, 2, 0))
 
     def test_whole_story(self):
         self.hook("SessionStart", source="startup")
@@ -151,13 +141,14 @@ class HookTest(unittest.TestCase):
             self.assertEqual(node["text"], f"Changed {i}.")
 
     def test_custom_memory_folder(self):
-        folder = self.home / "my-memory"
+        folder = self.repo / "my-memory"
         self.old("a.md", "A.", folder)
         (self.repo / ".claude").mkdir()
-        (self.repo / ".claude/settings.json").write_text(json.dumps({"autoMemoryDirectory": "~/my-memory"}))
+        (self.repo / ".claude/settings.json").write_text(json.dumps({"autoMemoryDirectory": str(folder)}))
         self.hook("SessionStart", source="startup")
         self.used("Read", {"file_path": str(folder / "a.md")})
         self.assertIn(("a", "loaded", "s1"), self.links())
+        self.assertEqual([n["text"] for n in self.cli("export")["nodes"] if n["label"] == "a"], ["A."])
 
     def test_instruction_file(self):
         rules = self.old("CLAUDE.md", "Use tabs.", self.repo)

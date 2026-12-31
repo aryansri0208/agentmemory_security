@@ -1,7 +1,8 @@
 """Claude Code hook -> events. The only file that knows about Claude Code.
 
 Runs in the background on every hook. It must never print, never fail loudly
-and never change anything outside the plugin's data folder.
+and never change anything outside the plugin's data folder. For a project the
+user has not turned on, it stops before it writes anything at all.
 """
 import time
 STARTED = time.time()  # first, so events carry the time the hook fired
@@ -16,7 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from security_graph import store, sync, update  # noqa: E402
+from security_graph import projects, store, sync, update  # noqa: E402
 from security_graph.events import INDEX, INSTRUCTION, NORMAL, Event  # noqa: E402
 from security_graph.mask import clean_url  # noqa: E402
 
@@ -35,9 +36,8 @@ def config_dir():
     return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
 
 
-def repo_root(start):
-    """The main repository folder. Worktrees and subfolders lead to the same one."""
-    start = Path(start)
+def git_root(start):
+    """The main repository folder, or None outside git. Worktrees lead to the same one."""
     for folder in (start, *start.parents):
         git = folder / ".git"
         if git.is_dir():
@@ -45,11 +45,14 @@ def repo_root(start):
         if git.is_file():
             try:
                 gitdir = folder / git.read_text().split("gitdir:", 1)[1].strip()
-                common = gitdir / (gitdir / "commondir").read_text().strip()
-                return Path(os.path.normpath(common)).parent
-            except (OSError, IndexError):
+                common = Path(os.path.realpath(gitdir / (gitdir / "commondir").read_text().strip()))
+                back = (gitdir / "gitdir").read_text().strip()
+            except (OSError, ValueError, IndexError):
                 return folder  # a submodule is its own repository
-    return start
+            if os.path.realpath(gitdir / back) != os.path.realpath(git):
+                return folder  # that repository does not list this folder as its worktree
+            return common.parent if common.name == ".git" else common
+    return None
 
 
 def slug(path):
@@ -57,41 +60,62 @@ def slug(path):
 
 
 def _setting(root):
-    """autoMemoryDirectory, from the settings file with the highest priority."""
+    """autoMemoryDirectory from the settings file with the highest priority, and whether
+    that file is the project's own."""
     managed = {"darwin": "/Library/Application Support/ClaudeCode/managed-settings.json"}.get(
         sys.platform, "/etc/claude-code/managed-settings.json")
-    for path in (managed, root / ".claude/settings.local.json", root / ".claude/settings.json",
-                 config_dir() / "settings.json"):
+    for path, own in ((managed, False), (root / ".claude/settings.local.json", True),
+                      (root / ".claude/settings.json", True), (config_dir() / "settings.json", False)):
         try:
             value = json.loads(Path(path).read_text()).get("autoMemoryDirectory")
         except (OSError, ValueError, AttributeError):
             continue
         if isinstance(value, str) and value.startswith(("/", "~/")):
-            return Path(value).expanduser()
-    return None
+            return Path(value).expanduser(), own
+    return None, False
 
 
-def locate(cwd):
-    """(project name, memory folder) for a working directory."""
-    root = repo_root(cwd)
-    base = config_dir() / "projects"
-    names = [slug(root), slug(os.path.realpath(root))]
-    if os.environ.get("CLAUDE_CONFIG_DIR") and os.environ.get("CLAUDE_CODE_PROJECT_DIR_NAME"):
-        names.insert(0, os.environ["CLAUDE_CODE_PROJECT_DIR_NAME"])
-    for i, name in enumerate(names):
-        if len(name) > 200:  # Claude Code shortens these and adds a hash
+def under(path, folder):
+    return Path(path).is_relative_to(folder)
+
+
+class Project:
+    """One project: its main folder, its memory folder, and which files belong to it."""
+
+    def __init__(self, start):
+        start = Path(os.path.realpath(start))
+        self.root = git_root(start) or start
+        self.name = str(self.root)
+        base = config_dir() / "projects"
+        name, certain = slug(self.root), True
+        if os.environ.get("CLAUDE_CONFIG_DIR") and os.environ.get("CLAUDE_CODE_PROJECT_DIR_NAME"):
+            name, certain = os.environ["CLAUDE_CODE_PROJECT_DIR_NAME"], False  # the same for every project
+        elif len(name) > 200:  # Claude Code shortens these and adds a hash
             matches = glob.glob(glob.escape(str(base / name[:200])) + "*")
-            names[i] = os.path.basename(matches[0]) if len(matches) == 1 else name[:200]
-    name = next((n for n in names if (base / n / "memory").is_dir()), names[0])
-    return name, _setting(root) or base / name / "memory"
+            name, certain = os.path.basename(matches[0]) if len(matches) == 1 else name[:200], False
+        custom, from_project = _setting(self.root)
+        self.folder = custom or base / name / "memory"
+        # Several projects can share one memory folder. We save text only from a folder
+        # that is this project's alone, because nothing says which project wrote what.
+        real = os.path.realpath(self.folder)
+        if custom:
+            self.folder_is_own = from_project and self.contains(real)
+        else:
+            self.folder_is_own = certain and real == os.path.join(os.path.realpath(base), name, "memory")
+        self.default = re.compile(re.escape(str(base)) + r"/[^/]+/memory/.+\.md$")
 
+    def contains(self, path):
+        """Whether a path is part of the project itself, not of Claude's own folder or another repository."""
+        path = Path(os.path.realpath(path))
+        if under(path, os.path.realpath(config_dir())):
+            return False
+        repo = git_root(path)
+        return repo == self.root if repo else under(path, self.root)
 
-class Memories:
-    """Knows which paths are memories."""
-
-    def __init__(self, cwd):
-        self.project, self.folder = locate(cwd)
-        self.default = re.compile(re.escape(str(config_dir() / "projects")) + r"/[^/]+/memory/.+\.md$")
+    def owns(self, path):
+        """Whether we may save this file's text when only this project is on."""
+        return (self.folder_is_own and under(os.path.realpath(path), os.path.realpath(self.folder))
+                or self.contains(path))
 
     def is_auto(self, path):
         return path.endswith(".md") and (path.startswith(str(self.folder) + "/")
@@ -102,6 +126,13 @@ class Memories:
         if self.is_auto(path):
             return INDEX if os.path.basename(path) == "MEMORY.md" else NORMAL
         return INSTRUCTION if update.is_instruction(path) else None
+
+
+def owner(path, project, on):
+    """The chosen project a memory belongs to, or None if we may not save its text."""
+    if project.owns(path):
+        return project.name
+    return next((name for name in sorted(on - {project.name}) if Project(name).owns(path)), None)
 
 
 # --- hooks to events --------------------------------------------------------
@@ -175,16 +206,32 @@ def tool_events(p, mem, make, failed):
     return events, writes
 
 
-def handle(p, conn):
+def project_of(p, on):
+    """The project this hook belongs to, or None if it must not be recorded."""
+    cwd = p.get("cwd") or os.getcwd()
+    project = Project(os.environ.get("CLAUDE_PROJECT_DIR") or cwd)
+    if project.name not in on:
+        return None
+    # /cd can move a session into another project, while CLAUDE_PROJECT_DIR stays the same.
+    now = Project(cwd)
+    submodule = under(now.root, project.root) and (now.root / ".git").is_file()
+    return project if project.contains(cwd) or submodule or now.name in on else None
+
+
+def import_memories(conn, project, now, command=None, check=None):
+    """Bring our copy of a project's memory folder up to date. The first time is its baseline."""
+    if project.folder_is_own:
+        sync.scan(conn, project.name, project.folder, now, command, check)
+
+
+def handle(p, conn, mem, data_folder):
     hook = p.get("hook_event_name")
     session = p.get("session_id") or ""
-    cwd = os.environ.get("CLAUDE_PROJECT_DIR") or p.get("cwd") or os.getcwd()
-    mem = Memories(cwd)
 
     who = {"session_id": session, "agent_id": p.get("agent_id"), "tool_use_id": p.get("tool_use_id")}
 
     def make(kind, subject="", **data):
-        return Event(STARTED, kind, subject, mem.project, data=data, **who)
+        return Event(STARTED, kind, subject, mem.name, data=data, **who)
 
     events, writes, command = [], [], None
     if hook == "SessionStart":
@@ -206,23 +253,33 @@ def handle(p, conn):
         if p.get("tool_name") in ("Bash", "PowerShell"):
             command = (who, STARTED - (p.get("duration_ms") or 0) / 1000 - 0.25)
 
+    on = frozenset()
+
+    def check():
+        # The user may turn the project off, and delete its data, while this hook runs.
+        nonlocal on
+        on = projects.chosen(data_folder)
+        if mem.name not in on:
+            raise projects.TurnedOff
+
     # Save what happened first, so a slow or failing step below cannot lose it.
-    with store.transaction(conn):
+    with store.transaction(conn, check):
         for event in events:
             store.add_event(conn, event)
-    with store.transaction(conn):
+    with store.transaction(conn, check):
         for event in writes:
-            sync.record_write(conn, event)
+            whose = owner(event.subject, mem, on)
+            if whose:
+                sync.record_write(conn, event, whose)
+            else:
+                store.add_event(conn, event)  # that it was saved, without its text
         if hook == "InstructionsLoaded" and p.get("file_path"):
-            sync.record_file(conn, Event(STARTED, "memory_seen", p["file_path"], mem.project, data={"since": 0.0}))
-
-    if store.get_meta(conn, "baseline") is None:
+            whose = owner(p["file_path"], mem, on)
+            if whose:
+                sync.record_file(conn, Event(STARTED, "memory_seen", p["file_path"], whose, data={"since": 0.0}))
+    if mem.folder_is_own and store.get_meta(conn, f"baseline:{mem.name}\n{mem.folder}") is None:
         deadline(BASELINE_DEADLINE)
-        for folder in sorted(glob.glob(glob.escape(str(config_dir() / "projects")) + "/*/memory")):
-            sync.scan(conn, os.path.basename(os.path.dirname(folder)), folder, STARTED)
-        with store.transaction(conn):
-            store.set_meta(conn, "baseline", STARTED)
-    sync.scan(conn, mem.project, mem.folder, STARTED, command)
+    import_memories(conn, mem, STARTED, command, check)
     update.update(conn)
 
 
@@ -266,23 +323,30 @@ def detach():
 def main():
     os.umask(0o077)
     folder = os.environ.get("CLAUDE_PLUGIN_DATA")
-    if not folder:
+    on = projects.chosen(folder) if folder else None
+    if not on:
         return
+    project = None
     try:
         if hasattr(signal, "SIGALRM"):
             signal.signal(signal.SIGALRM, _timed_out)
         deadline(DEADLINE)
         payload = json.load(sys.stdin)
+        project = project_of(payload, on) if isinstance(payload, dict) else None
+        if not project:
+            return
         detach()
         deadline(DEADLINE)  # a new process does not inherit the timer
-        if isinstance(payload, dict):
-            conn = store.connect(os.path.join(folder, "graph.db"))
-            try:
-                handle(payload, conn)
-            finally:
-                conn.close()
+        conn = store.connect(os.path.join(folder, "graph.db"))
+        try:
+            handle(payload, conn, project, folder)
+        finally:
+            conn.close()
+    except projects.TurnedOff:
+        pass
     except Exception as error:
-        note_error(folder, error)
+        if project:  # otherwise write nothing at all
+            note_error(folder, error)
 
 
 if __name__ == "__main__":

@@ -284,7 +284,7 @@ class GraphTest(Base):
                                       " VALUES (?,?,?,?,?,?,?,?)", tuple(r)[1:]).lastrowid
                     if r["id"] in versions:
                         v = versions[r["id"]]
-                        other.execute("INSERT INTO memory_versions (event_id,path,text,hash,secrets) VALUES (?,?,?,?,?)",
+                        other.execute("INSERT INTO memory_versions (event_id,path,text,hash,secrets,owner) VALUES (?,?,?,?,?,?)",
                                       (i, *tuple(v)[2:]))
                 self.assertTrue(update.update(other))
             self.assertEqual(strip(dump(other)), expected)

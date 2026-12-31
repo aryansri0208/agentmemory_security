@@ -12,6 +12,7 @@ import mimetypes
 import os
 import secrets
 import socketserver
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -83,6 +84,7 @@ class Handler(BaseHTTPRequestHandler):
         if len(given) != 1 or not hmac.compare_digest(given[0].encode("latin-1", "replace"),
                                                       self.server.token.encode()):
             raise Problem(401, "token required")
+        self.server.last_used = time.monotonic()
 
     def _api(self, url):
         given = {k: v[-1] for k, v in parse_qs(url.query).items()}
@@ -138,6 +140,7 @@ class Server(ThreadingHTTPServer):
         self.db = os.fspath(db)
         self.static = Path(static).resolve() if static else None
         self.token = secrets.token_urlsafe(32)  # kept in memory only
+        self.last_used = time.monotonic()  # last request with the token, so an unused server can stop
         super().__init__((HOST, port), Handler)
 
     @property

@@ -44,20 +44,23 @@ def _save_state(conn, path, info, digest):
                  (_key(path), info.st_mtime_ns, info.st_size, digest))
 
 
-def _save_version(conn, event, info, text, secrets, digest):
+def _save_version(conn, event, info, text, secrets, digest, owner=None):
     event_id = add_event(conn, event)
-    conn.execute("INSERT INTO memory_versions (event_id, path, text, hash, secrets) VALUES (?,?,?,?,?)",
-                 (event_id, _key(event.subject), text, digest, ",".join(secrets)))
+    conn.execute("INSERT INTO memory_versions (event_id, path, text, hash, secrets, owner) VALUES (?,?,?,?,?,?)",
+                 (event_id, _key(event.subject), text, digest, ",".join(secrets), owner or event.project))
     _save_state(conn, event.subject, info, digest)
 
 
-def record_write(conn, event):
-    """A recorded save. Reads the file itself, so the copy matches what was really saved."""
+def record_write(conn, event, owner=None):
+    """A recorded save. Reads the file itself, so the copy matches what was really saved.
+
+    `owner` is the project the memory belongs to, if a different project's session saved it.
+    """
     try:
         info, text, secrets = _read(event.subject)
     except FileNotFoundError:
         return  # already deleted again; the next scan notes that
-    _save_version(conn, event, info, text, secrets, content_hash(text))
+    _save_version(conn, event, info, text, secrets, content_hash(text), owner)
 
 
 def record_file(conn, event):
@@ -84,19 +87,21 @@ def memory_files(folder):
     return found
 
 
-def scan(conn, project, folder, now, command=None):
+def scan(conn, project, folder, now, command=None, check=None):
     """Compare a memory folder with our copy and record any difference.
 
     The first scan of a folder is its baseline. `command` is (Event fields, start
     time) for a shell command that just ran: only files changed while it ran are
     linked to it. Anything else changed with no recorded write is unknown origin.
+    `check` is passed to `transaction`.
     """
     folder = str(folder)
     if not os.path.isdir(folder):
         return
-    with transaction(conn):
-        first = get_meta(conn, "baseline:" + folder) is None
-        since = 0.0 if first else float(get_meta(conn, "scan:" + folder, 0))
+    place = f"{project}\n{folder}"
+    with transaction(conn, check):
+        first = get_meta(conn, "baseline:" + place) is None
+        since = 0.0 if first else float(get_meta(conn, "scan:" + place, 0))
         prefix = _key(folder.rstrip("/") + "/")
         known = {r["path"]: r for r in conn.execute(
             "SELECT * FROM memory_files WHERE substr(path, 1, ?) = ?", (len(prefix), prefix))}
@@ -132,6 +137,6 @@ def scan(conn, project, folder, now, command=None):
                 add_event(conn, Event(now, "memory_deleted", path, project))
                 conn.execute("DELETE FROM memory_files WHERE path = ?", (path,))
         if settled:
-            set_meta(conn, "scan:" + folder, now)
+            set_meta(conn, "scan:" + place, now)
         if first:
-            set_meta(conn, "baseline:" + folder, now)
+            set_meta(conn, "baseline:" + place, now)

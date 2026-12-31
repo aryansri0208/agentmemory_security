@@ -52,11 +52,16 @@ def update(conn):
 def rebuild(conn):
     """Throw the graph away and build it again from the event log."""
     with transaction(conn):
-        conn.execute("DELETE FROM links")
-        conn.execute("DELETE FROM nodes")
-        rows = conn.execute("SELECT id, session_id, kind, subject FROM events").fetchall()
-        _apply(conn, rows)
-        set_meta(conn, "applied", max((r["id"] for r in rows), default=0))
+        rebuild_inside(conn)
+
+
+def rebuild_inside(conn):
+    """The same, as part of a transaction that is already open."""
+    conn.execute("DELETE FROM links")
+    conn.execute("DELETE FROM nodes")
+    rows = conn.execute("SELECT id, session_id, kind, subject FROM events").fetchall()
+    _apply(conn, rows)
+    set_meta(conn, "applied", max((r["id"] for r in rows), default=0))
 
 
 def _apply(conn, rows):
@@ -146,7 +151,7 @@ def _build_folder(conn, folder):
             "SELECT e.*, v.id AS version, v.text, v.hash, v.secrets FROM events e"
             " LEFT JOIN memory_versions v ON v.event_id = e.id"
             " WHERE e.subject >= ? AND e.subject < ?"
-            " AND e.kind IN ('memory_write','memory_seen','memory_deleted') ORDER BY e.ts, e.id",
+            " AND e.kind IN ('memory_write','memory_seen','memory_deleted','memory_load') ORDER BY e.ts, e.id",
             (prefix, prefix[:-1] + "0")):  # "0" sorts straight after "/"
         if "/" not in r["subject"][len(prefix):]:
             events[r["subject"]].append(r)
@@ -156,17 +161,22 @@ def _build_folder(conn, folder):
         versions = [r for r in rows if r["version"]]
         last = versions[-1] if versions else None
         d = _describe(path, last["text"] if last else "")
-        projects = sorted({r["project"] for r in rows if r["project"]})
+        changes = [r for r in rows if r["kind"] != "memory_load"]
+        projects = sorted({r["project"] for r in rows if r["project"]})  # that own, wrote or used it
         d.update(projects=projects, versions=len({r["hash"] for r in versions}),
-                 first_seen=rows[0]["ts"], updated=(last or rows[-1])["ts"],
-                 deleted=rows[-1]["kind"] == "memory_deleted",
-                 version_id=last["version"] if last else None)
+                 first_seen=(changes or rows)[0]["ts"], updated=(last or (changes or rows)[-1])["ts"],
+                 deleted=bool(changes) and changes[-1]["kind"] == "memory_deleted",
+                 version_id=last["version"] if last else None, text_saved=last is not None)
         node = _node(conn, "memory", path, d)
         current[path] = (node, last)
         if not d["deleted"]:
             for name in (d["label"], os.path.basename(path), os.path.basename(path)[:-3]):
                 names.setdefault(name.lower(), node)
 
+        if not versions:
+            # Its text belongs to a project that is not on, or to every project, so we
+            # do not save it or watch it. Something we never saw may have written it.
+            _link(conn, scope, _source(conn, "unknown"), node, "shaped", "unknown", 0.0)
         saved = _saved_hashes(conn, path)
         for r in versions:
             if r["kind"] == "memory_seen" and not _explained(saved, r["hash"], r["ts"]):

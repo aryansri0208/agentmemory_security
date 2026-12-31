@@ -16,7 +16,7 @@ fixes or block anything.
 ## 2. How it fits together
 
 ```
-Claude Code hooks (async)          First run: existing memory files
+Claude Code hooks (async)          Project turned on: its memory files
    |                                  |
    v                                  v
 Claude Code adapter  <----------------+     hook data or files -> events
@@ -140,17 +140,48 @@ outside git). It is not always beside the transcript: transcripts are filed by
 working directory, but worktrees and subfolders share the repository's memory
 folder. If no folder is found, say so.
 
-### First run: the baseline
+### Chosen projects
 
-There is no hook for "plugin installed", so the first hook of any kind that
-finds no baseline starts it, in the background.
+Nothing is recorded until the user runs `/agent-memory-security:projects on` in a
+project. The chosen projects are listed in `${CLAUDE_PLUGIN_DATA}/projects.json`. If
+that file is missing or unreadable, every project is off.
 
-1. Find every project's memory folder in Claude Code's default location. A
-   custom folder is added the first time its project is opened.
+- **Off means nothing is written.** The hook stops before it creates or changes any
+  file, including the database and error log.
+- **A project is its main folder.** Subfolders and git worktrees count as the main
+  repository. A nested repository or a submodule is its own project.
+- **A moved session stops recording** when `/cd` or `cd` takes it into a project that
+  is off. Work inside a submodule still counts as the project's.
+- **Text is saved only for files that belong to a chosen project:** its own memory
+  folder, and instruction files inside it. Links are followed first, so a link to
+  another project's file does not count.
+- **Other memories it uses are shown without text,** with "unknown origin". That
+  covers the personal `CLAUDE.md`, organization files and other projects' memories.
+- **A shared memory folder counts as someone else's.** Nothing says which project
+  wrote which memory there. `CLAUDE_CODE_PROJECT_DIR_NAME`, or an
+  `autoMemoryDirectory` from user or managed settings or outside the project, makes
+  a folder shared.
+
+`off` stops recording and keeps the data. `delete` also deletes the project's data:
+
+1. The project leaves the list first. Hooks check the list again inside every
+   write, so one that is already running cannot add data back.
+2. Its events and memory text are deleted, and the graph is rebuilt from the rest.
+   Sources, links and sessions recorded by other projects stay. If its sessions
+   wrote another project's memory, that text stays with "unknown origin".
+3. The database is rewritten and its write-ahead log emptied, so deleted text is in
+   neither file. If something keeps the database busy, the user is told to repeat it.
+
+Memory files are only ever read.
+
+### Turning a project on: the baseline
+
+1. Find the project's memory folder.
 2. Read, mask and save each memory as a `memory_seen` event.
 3. Build the first graph: memories, links between them, masked secrets, and
    "unknown origin" as the source.
-4. Mark each project done, so an interrupted baseline continues next time.
+
+This is one transaction. If it does not finish, the next hook does it.
 
 New activity then adds sources, sessions and tools to the same graph.
 
@@ -190,10 +221,10 @@ One SQLite file, `${CLAUDE_PLUGIN_DATA}/graph.db`, readable only by you.
 | Table | Holds |
 |---|---|
 | `events` | What happened and when. The source of truth |
-| `memory_versions` | Masked text of each version of each memory |
+| `memory_versions` | Masked text of each version of each memory, and the project it belongs to |
 | `memory_files` | Size and time of each file, to notice changes quickly |
 | `nodes`, `links` | The current graph |
-| `meta` | Last event applied, and which folders have a baseline |
+| `meta` | Last event applied, and which projects have a baseline |
 
 The exact columns are in `store.py`.
 
@@ -258,11 +289,30 @@ not found, 405 not a GET, 500 unreadable database, 503 no graph yet.
 - The token stops other accounts and programs without access to your files. It
   cannot stop a program running as you, which can read the database directly.
 
+### Opening it from Claude Code
+
+`/agent-memory-security:graph` runs `skills/graph/server.py`, which starts the
+API and page in the background and opens the browser. Add `stop` to stop the
+server, or `link` to print the link instead.
+
+- Claude sees what the script prints, so it prints a memory count and never memory
+  text. Only `link` prints the token, which then stays in the conversation.
+- The script passes the link to macOS's `osascript` through stdin, so it appears in
+  no command's arguments. Elsewhere it cannot open the browser, so use `link`,
+  ideally in a separate terminal.
+- The system picks a free port. Starting again replaces the old server and its link.
+- The server holds a lock on `server.lock` while it runs, so `stop` never signals
+  another program. It stops by itself after an hour without a request that
+  carries the token.
+- Only the user can start the skill, and it approves only its three exact commands.
+
 ### Format
 
 **Node:** `id` (stable), `kind` (source, memory, session, tool, secret), `label`,
 `trust` (you, unverified, unknown, outside, or null), `data`, and `text` for
-memories.
+memories. A memory with `data.text_saved` false was used but its text was not
+saved, so say that instead of showing it as empty. `data.projects` lists the projects
+that own, wrote or used it.
 
 **Link:** `source`, `target`, `kind`, `evidence` (recorded, possible, unknown),
 `background` (0 normal, 1 instruction file, 2 index), `count`, and `times`, a list
@@ -293,12 +343,15 @@ and last use.
 ```
 .claude-plugin/plugin.json
 hooks/hooks.json
+skills/graph/              opens the graph page, or stops its server
+skills/projects/           turns projects on or off, or deletes their data
 adapters/claude_code.py    hook data -> events
 security_graph/            engine, no Claude-specific code
   events.py                event types and checks
   mask.py                  secret masking
   store.py                 SQLite
   update.py                events -> stored graph, and full rebuild
+  projects.py              the chosen projects, and deleting a project's data
   sync.py                  baseline, and noticing changed memory files
   trace.py                 time-aware paths
   query.py                 data for the frontend
@@ -317,6 +370,15 @@ tests/
 - A database locked for more than 3 seconds loses that hook's event.
 - If a memory is edited by hand and then by Claude before any hook runs, the hand
   edit is not noticed.
+- Claude Code gives `/x/a-b` and `/x/a/b` the same memory folder. Another project's
+  settings can also point into a chosen project's folder. Either way, memories
+  written there by the other project are treated as the chosen project's.
+- If a path is over 200 characters, its memory folder cannot be confirmed, so it is
+  treated as shared.
+- Only the user can start the skills, but a program running as the user, including a
+  command Claude is allowed to run, could still change the list of projects.
+- Deleting data does not reach backups or snapshots of the disk.
+- Work done while a session is in a project that is off is missing from its history.
 - Masking finds known patterns. It can miss an unusual secret.
 - Tools that were available but unused are not shown, because hooks do not
   report them.
@@ -326,6 +388,10 @@ tests/
 Run with a fake local model and made-up memories. The baseline, `CLAUDE.md`
 loads, sources, saves, loads and shell use were all recorded, including from a
 subfolder. Worktrees are covered by our own tests.
+
+The graph skill was run the same way: it started and stopped the server, and the
+token was in nothing sent to the model. With demo data, the default browser opened
+the page and loaded the graph.
 
 Still open:
 
@@ -338,11 +404,18 @@ Still open:
 - A made-up web page -> memory -> rewritten memory -> later session -> shell
   path appears, with correct evidence labels.
 - The same events in an impossible order produce no path.
-- Existing made-up memories appear after the first hook.
-- An interrupted baseline finishes on the next hook, with no duplicates.
+- A chosen project's existing memories appear after the first hook.
+- Nothing at all is written for a project that is off.
+- Another project's memory text never reaches the database, whether it is read, saved,
+  linked to, in a shared folder, or used from a chosen project.
+- Deleting a project leaves the graph as if it had never been recorded, with none of
+  its text in the database files, even while hooks are running.
 - Events applied one by one, in any arrival order, give the same graph as a full
   rebuild.
 - Many hooks running at once lose no events.
 - A memory edited outside Claude shows "unknown origin".
 - A fake secret appears nowhere in the database or export.
 - Bad input, a locked database and a missing folder all exit 0 with no output.
+- The graph skill never prints memory text, keeps the token out of its output,
+  arguments and files, leaves one server after many starts, and never stops
+  another program.

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .mask import mask
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 SCHEMA = """
 CREATE TABLE events (
   id INTEGER PRIMARY KEY, ts REAL NOT NULL, project TEXT NOT NULL, session_id TEXT NOT NULL,
@@ -16,7 +16,8 @@ CREATE INDEX events_session ON events (session_id, ts);
 CREATE INDEX events_subject ON events (subject, kind);
 CREATE TABLE memory_versions (
   id INTEGER PRIMARY KEY, event_id INTEGER NOT NULL REFERENCES events(id),
-  path TEXT NOT NULL, text TEXT NOT NULL, hash TEXT NOT NULL, secrets TEXT NOT NULL);
+  path TEXT NOT NULL, text TEXT NOT NULL, hash TEXT NOT NULL, secrets TEXT NOT NULL,
+  owner TEXT NOT NULL);
 CREATE INDEX versions_event ON memory_versions (event_id);
 CREATE TABLE memory_files (
   path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL, size INTEGER NOT NULL, hash TEXT NOT NULL);
@@ -34,6 +35,10 @@ CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
 
+class WrongVersion(RuntimeError):
+    """The database was made by a different version of the plugin."""
+
+
 def connect(path, timeout=3.0):
     """Open the database, creating it if needed. Only the current user can read it."""
     path = Path(path)
@@ -43,6 +48,7 @@ def connect(path, timeout=3.0):
     conn = sqlite3.connect(path, timeout=timeout, isolation_level=None)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA secure_delete = ON")  # overwrite deleted text
     if conn.execute("PRAGMA user_version").fetchone()[0] == 0:
         conn.execute("PRAGMA journal_mode = WAL")
         with transaction(conn):
@@ -53,7 +59,7 @@ def connect(path, timeout=3.0):
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if version != SCHEMA_VERSION:
         conn.close()
-        raise RuntimeError("database was made by a different version")
+        raise WrongVersion
     return conn
 
 
@@ -69,14 +75,17 @@ def connect_read_only(path):
         conn.close()
         if version == 0:
             raise FileNotFoundError(path)  # still being created
-        raise RuntimeError("database was made by a different version")
+        raise WrongVersion
     return conn
 
 
 @contextmanager
-def transaction(conn):
+def transaction(conn, check=None):
+    """`check` runs first, once nothing else can write. It raises to call the whole thing off."""
     conn.execute("BEGIN IMMEDIATE")
     try:
+        if check:
+            check()
         yield conn
     except BaseException:
         conn.execute("ROLLBACK")
