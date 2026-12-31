@@ -67,7 +67,8 @@ def connect_read_only(path):
     """Open an existing database without being able to change it."""
     if not os.path.exists(path):
         raise FileNotFoundError(path)
-    conn = sqlite3.connect(Path(path).absolute().as_uri() + "?mode=ro", uri=True, timeout=3.0, isolation_level=None)
+    # Not mode=ro: Apple's SQLite then fails if another SQLite closed the file last. query_only refuses changes.
+    conn = sqlite3.connect(Path(path).absolute().as_uri() + "?mode=rw", uri=True, timeout=3.0, isolation_level=None)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA query_only = ON")
     version = conn.execute("PRAGMA user_version").fetchone()[0]

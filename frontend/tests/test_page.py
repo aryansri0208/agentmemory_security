@@ -9,13 +9,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import demo  # noqa: E402
+from security_graph import query, store  # noqa: E402
 
 
-class PageTest(unittest.TestCase):
+class Base(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
-        cls.server = demo.api.Server(str(demo.build(cls.tmp.name)), 0, str(demo.PAGE))
+        cls.server = demo.api.Server(str(cls.build(cls.tmp.name)), 0, str(demo.PAGE))
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
 
     @classmethod
@@ -42,8 +43,12 @@ class PageTest(unittest.TestCase):
     def trace(self, node):
         return self.json("/api/trace?node=" + node)
 
+
+class PageTest(Base):
+    build = staticmethod(demo.build)
+
     def test_every_page_file_is_served(self):
-        for path in ("/", "/style.css", "/main.js", "/data.js", "/model.js", "/graph.js", "/details.js",
+        for path in ("/", "/style.css", "/main.js", "/data.js", "/model.js", "/graph.js", "/details.js", "/board.js", "/text.js",
                      "/vendor/cytoscape.min.js"):
             self.assertEqual(self.get(path, token=False)[0].status, 200, path)
         self.assertEqual(self.get("/demo.py")[0].status, 404)
@@ -79,6 +84,35 @@ class PageTest(unittest.TestCase):
 
     def test_fake_secret_is_masked(self):
         self.assertNotIn(demo.FAKE_TOKEN, self.get("/api/graph")[1].decode())
+
+
+class ChatTest(Base):
+    """The fields the page relies on for memories Claude reported in a chat."""
+    build = staticmethod(demo.build_chat)
+
+    def test_chat_graph(self):
+        graph = self.json("/api/graph")
+        self.assertEqual(graph["origin"], "claude_chat")
+        self.assertLessEqual({n["kind"] for n in graph["nodes"]}, {"source", "memory", "secret"})
+        memories = {n["label"]: n["data"] for n in graph["nodes"] if n["kind"] == "memory"}
+        self.assertEqual(len(memories), 45)
+        for label, data in memories.items():
+            self.assertEqual((data["reported_by"], data["projects"], data["deleted"], data["text_saved"], "path" in data),
+                             ("Claude", ["Claude chats"], False, True, False), label)
+        self.assertEqual([k for k, d in memories.items() if d["not_seen_since"]], ["setup"])
+        self.assertEqual(memories["spanish-progress"]["versions"], 2)
+        self.assertEqual(memories["bread"]["reported_folder"], "topics/cooking")
+        self.assertEqual(memories["answer-style"]["reported_folder"], "")
+        self.assertEqual({n["data"]["type"] for n in graph["nodes"] if n["kind"] == "source"}, {"reported"})
+        self.assertEqual({k["evidence"] for k in graph["links"] if k["kind"] == "shaped"}, {"reported"})
+        self.assertEqual(sum(k["kind"] == "mentions" for k in graph["links"]), 12)
+        self.assertNotIn(demo.FAKE_TOKEN, json.dumps(graph))
+
+    def test_claude_code_graph_is_not_a_chat_graph(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = store.connect(demo.build(tmp))
+            self.addCleanup(conn.close)
+            self.assertEqual(query.load_graph(conn)["origin"], "claude_code")
 
 
 if __name__ == "__main__":

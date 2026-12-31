@@ -1,4 +1,6 @@
-"""Show the page with made-up data: python3 frontend/demo.py [port]
+"""Show the page with made-up data: python3 frontend/demo.py [--chat] [port]
+
+--chat shows memories as Claude reports them in a chat, instead of Claude Code's.
 
 The data runs through the real engine, so its format always matches the backend.
 """
@@ -9,7 +11,7 @@ from pathlib import Path
 
 PAGE = Path(__file__).resolve().parent / "security_graph"
 sys.path.insert(0, str(PAGE.parents[1]))
-from security_graph import api, store, sync, update  # noqa: E402
+from security_graph import api, reported, store, sync, update  # noqa: E402
 from security_graph.events import INDEX, INSTRUCTION, Event  # noqa: E402
 
 HOUR, DAY = 3600, 86400
@@ -121,10 +123,64 @@ def build(folder, now=None):
     return root / "graph.db"
 
 
+# Made-up memories in the shape Claude reports: path-like titles, a block of fields, then Markdown.
+CHAT_FOLDERS = {
+    "projects/garden-planner": ["overview", "planting-calendar-and-frost-dates", "design-decisions", "open-questions", "data-model",
+                                "release-notes", "user-feedback", "colour-palette", "watering-rules", "known-bugs", "roadmap"],
+    "topics/cooking": ["bread", "favourite-weeknight-dinners", "knife-care", "soups", "spice-rack", "slow-cooker", "allergies",
+                       "baking-times", "meal-prep", "kitchen-tools", "sourdough-starter"],
+    "topics/languages": ["spanish-progress", "spanish-verbs", "flash-cards", "podcasts", "pronunciation", "grammar-notes",
+                         "travel-phrases", "reading-list", "lesson-schedule", "tutors", "norwegian-basics"],
+    "people/family": ["birthdays", "gift-ideas"], "projects/blog": ["publishing-steps", "post-ideas"],
+    "topics/travel": ["oslo-trip", "packing-list"], "": ["answer-style"], "topics/fitness": ["running-plan"],
+    "topics/music": ["guitar-practice"], "topics/home": ["standing-desk"], "work/team": ["meeting-notes"], "archive/old-laptop": ["setup"],
+}
+CHAT_LINKS = {
+    "overview": ["design-decisions", "roadmap", "data-model"], "roadmap": ["open-questions"], "known-bugs": ["watering-rules"],
+    "bread": ["sourdough-starter", "baking-times"], "spanish-progress": ["spanish-verbs", "lesson-schedule"],
+    "oslo-trip": ["norwegian-basics", "packing-list"], "post-ideas": ["planting-calendar-and-frost-dates"],
+}
+
+
+def chat_memories():
+    paths = {name: f"/{folder}/{name}.md".replace("//", "/") for folder, names in CHAT_FOLDERS.items() for name in names}
+    for i, (name, path) in enumerate(paths.items()):
+        words = name.replace("-", " ")
+        sources = "chat, cowork" if i in (3, 17) else "chat, backfill" if i == 30 else "backfill" if i > 42 else ("cowork", "chat")[i % 2]
+        links = "".join(f"\n- See [[{paths[t]}]]" for t in CHAT_LINKS.get(name, []))
+        body = f"## Notes\n\nMade-up notes about **{words}**.\n\n- First made-up point\n- Second point, with `some code`{links}"
+        if name == "design-decisions":
+            body += "\n\n<script>alert('escaping is broken')</script> [a link](https://notes.example/page)\n\n" + "A long made-up paragraph. " * 180
+        if name == "setup":  # clearly different, so an import cannot mistake it for another memory
+            body = "The old machine ran out of space often. Backups went to a blue external drive kept in the hallway cupboard."
+        if name == "publishing-steps":
+            body += f"\n\nPublish with the token {FAKE_TOKEN}."
+        yield path, (f"---\nname: {name}\ndescription: What I know about {words}.\nsources: [{sources}]\n"
+                     f"aliases:\n  - my {words}\n---\n\n{body}")
+
+
+def build_chat(folder, now=None):
+    """Two imports. The second one rewords a memory, adds one, and leaves one out."""
+    now = now or time.time()
+    conn = store.connect(Path(folder) / "graph.db")
+    everything = dict(chat_memories())
+    first = {k: v for k, v in everything.items() if "standing-desk" not in k}
+    second = {k: v for k, v in everything.items() if "old-laptop" not in k}
+    second["/topics/languages/spanish-progress.md"] += "\n\nNow practises every evening with a friend."
+    for ts, memories in ((now - 6 * DAY, first), (now - HOUR, second)):
+        items = [reported.item(*m) for m in memories.items()]
+        plan = reported.compare(conn, "Claude chats", items)
+        reported.save(conn, "Claude chats", "Claude", "claude_chat", items, ts, reported.counts(plan))
+    conn.close()
+    return Path(folder) / "graph.db"
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
-        port = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
-        with api.Server(str(build(tmp)), port, str(PAGE)) as server:
+        args = [a for a in sys.argv[1:] if a != "--chat"]
+        port = int(args[0]) if args else 8765
+        make = build_chat if "--chat" in sys.argv else build
+        with api.Server(str(make(tmp)), port, str(PAGE)) as server:
             print(f"Open {server.url} (press Ctrl+C to stop)", flush=True)
             try:
                 server.serve_forever()

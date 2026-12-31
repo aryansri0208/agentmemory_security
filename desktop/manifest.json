@@ -1,0 +1,24 @@
+{
+  "manifest_version": "0.3",
+  "name": "agent-memory-security",
+  "display_name": "Agent Memory Security",
+  "version": "0.2.0",
+  "description": "Shows Claude's saved memories about you as a private security graph on this Mac.",
+  "long_description": "Ask Claude to \"import your memories into my memory graph\". Claude lists its saved memories, you confirm in a dialog, and the graph opens in your browser. Everything is kept on this Mac, and known secret formats are masked before saving. Ask again to update it, or ask Claude to open your memory graph.\n\nNeeds Apple's command line tools, which provide Python 3.",
+  "author": { "name": "Agent Memory Security" },
+  "server": {
+    "type": "python",
+    "entry_point": "adapters/claude_chat.py",
+    "mcp_config": {
+      "command": "/usr/bin/python3",
+      "args": ["-I", "-B", "${__dirname}/adapters/claude_chat.py", "serve"]
+    }
+  },
+  "tools": [
+    { "name": "start_import", "description": "Start importing Claude's saved memories, or updating them" },
+    { "name": "add_memories", "description": "Send a batch of memories. Nothing is saved yet" },
+    { "name": "finish_import", "description": "Ask you to confirm, save the memories and open the graph" },
+    { "name": "open_graph", "description": "Open the graph in your browser" }
+  ],
+  "compatibility": { "platforms": ["darwin"], "runtimes": { "python": ">=3.9" } }
+}

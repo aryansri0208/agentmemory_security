@@ -12,14 +12,16 @@ import sqlite3
 from bisect import bisect_right
 from collections import defaultdict
 
+from . import frontmatter
 from .events import NORMAL, SOURCES, TOOLS
 from .store import get_meta, set_meta, transaction
 
+RULES = 2            # raise this when reported memories are read differently, so `upgrade` rebuilds saved graphs
 SLACK = 2.0          # hooks run in parallel, so events this close count as either order
 START_WINDOW = 5.0   # startup files may be reported just before the session start
 EXPLAIN_WINDOW = 120.0
 NEW_CONTEXT = {"startup", "clear", "fork"}
-MEMORY_KINDS = ("memory_write", "memory_seen", "memory_deleted")
+MEMORY_KINDS = ("memory_write", "memory_seen", "memory_deleted", "memory_listed")
 
 
 def node_id(kind, key):
@@ -62,6 +64,14 @@ def rebuild_inside(conn):
     rows = conn.execute("SELECT id, session_id, kind, subject FROM events").fetchall()
     _apply(conn, rows)
     set_meta(conn, "applied", max((r["id"] for r in rows), default=0))
+    set_meta(conn, "rules", RULES)
+
+
+def upgrade(conn):
+    """Rebuild a graph that an older version made from the same events. Only used for reported memories."""
+    with transaction(conn):
+        if get_meta(conn, "rules") != str(RULES):
+            rebuild_inside(conn)
 
 
 def _apply(conn, rows):
@@ -127,6 +137,26 @@ def _describe(path, text=""):
     return d
 
 
+def _describe_listed(row, latest_import, text):
+    """A memory an assistant reported. There is no file, and one it left out may still exist."""
+    given = json.loads(row["data"])
+    d, aliases, _ = frontmatter.describe(given["title"], text)
+    return {**d, "type": "memory", "reported_by": given["by"], "last_listed": row["ts"],
+            "not_seen_since": row["ts"] if row["ts"] < latest_import else None}, aliases
+
+
+def _reported_sources(conn, row, common):
+    """Source nodes for what the memory's own text says it came from, or unknown origin.
+
+    This is the assistant's claim. It does not say who wrote the content, so it earns no trust.
+    """
+    words = [w for w in frontmatter.describe("", row["text"])[2] if w in common]
+    by = json.loads(row["data"])["by"]
+    return [(_node(conn, "source", f"reported:{w}", {
+        "type": "reported", "label": w, "trust": "unknown", "reported_by": by}), "reported") for w in words
+    ] or [(_source(conn, "unknown"), "unknown")]
+
+
 def _saved_hashes(conn, path):
     """Hash -> first time a recorded save produced that text."""
     saved = {}
@@ -151,16 +181,21 @@ def _build_folder(conn, folder):
             "SELECT e.*, v.id AS version, v.text, v.hash, v.secrets FROM events e"
             " LEFT JOIN memory_versions v ON v.event_id = e.id"
             " WHERE e.subject >= ? AND e.subject < ?"
-            " AND e.kind IN ('memory_write','memory_seen','memory_deleted','memory_load') ORDER BY e.ts, e.id",
+            " AND e.kind IN ('memory_write','memory_seen','memory_deleted','memory_load','memory_listed') ORDER BY e.ts, e.id",
             (prefix, prefix[:-1] + "0")):  # "0" sorts straight after "/"
         if "/" not in r["subject"][len(prefix):]:
             events[r["subject"]].append(r)
 
-    current, names = {}, {}
+    current, names, reported = {}, {}, frontmatter.Names()
+    latest_import = max((r["ts"] for rows in events.values() for r in rows if r["kind"] == "memory_listed"), default=None)
+    common = frontmatter.common_sources(frontmatter.describe("", r["text"])[2] for rows in events.values()
+                                        for r in rows if r["version"] and r["kind"] == "memory_listed")
     for path, rows in events.items():
         versions = [r for r in rows if r["version"]]
         last = versions[-1] if versions else None
-        d = _describe(path, last["text"] if last else "")
+        listed = rows[-1] if rows[-1]["kind"] == "memory_listed" else None
+        text = last["text"] if last else ""
+        d, aliases = _describe_listed(listed, latest_import, text) if listed else (_describe(path, text), [])
         changes = [r for r in rows if r["kind"] != "memory_load"]
         projects = sorted({r["project"] for r in rows if r["project"]})  # that own, wrote or used it
         d.update(projects=projects, versions=len({r["hash"] for r in versions}),
@@ -169,7 +204,9 @@ def _build_folder(conn, folder):
                  version_id=last["version"] if last else None, text_saved=last is not None)
         node = _node(conn, "memory", path, d)
         current[path] = (node, last)
-        if not d["deleted"]:
+        if listed:
+            reported.add(node, d, aliases)
+        elif not d["deleted"]:
             for name in (d["label"], os.path.basename(path), os.path.basename(path)[:-3]):
                 names.setdefault(name.lower(), node)
 
@@ -179,10 +216,12 @@ def _build_folder(conn, folder):
             _link(conn, scope, _source(conn, "unknown"), node, "shaped", "unknown", 0.0)
         saved = _saved_hashes(conn, path)
         for r in versions:
-            if r["kind"] == "memory_seen" and not _explained(saved, r["hash"], r["ts"]):
+            if r["kind"] in ("memory_seen", "memory_listed") and not _explained(saved, r["hash"], r["ts"]):
                 # It changed some time after the last check, so use that earlier time.
-                _link(conn, scope, _source(conn, "unknown"), node, "shaped", "unknown",
-                      json.loads(r["data"]).get("since", 0.0))
+                came_from = (_reported_sources(conn, r, common) if r["kind"] == "memory_listed"
+                             else [(_source(conn, "unknown"), "unknown")])
+                for source, evidence in came_from:
+                    _link(conn, scope, source, node, "shaped", evidence, json.loads(r["data"]).get("since", 0.0))
         first = next((r for r in versions if r["kind"] == "memory_write"), None)
         if first and json.loads(first["data"]).get("existed"):
             # The first save we saw changed an older file, whose text we know nothing about.
@@ -199,10 +238,14 @@ def _build_folder(conn, folder):
     for path, (node, last) in current.items():
         if last is None:
             continue
-        for wiki, file in re.findall(r"\[\[([^\]\n|]+)[^\]\n]*\]\]|\]\((?:\./)?([^)\s/]+\.md)\)", last["text"]):
-            target = names.get((wiki or file).strip().lower())
-            if target and target != node:
-                _link(conn, scope, node, target, "mentions", "recorded", last["ts"])
+        targets = set()
+        for wiki, file in frontmatter.LINK.findall(last["text"]):
+            name = (wiki or file.removeprefix("./")).strip()
+            target = reported.find(name) if last["kind"] == "memory_listed" else names.get(name.lower())
+            if target and target != node and len(targets) < frontmatter.MAX_LINKS:
+                targets.add(target)
+        for target in targets:
+            _link(conn, scope, node, target, "mentions", "recorded", last["ts"])
 
 
 # --- sessions ---------------------------------------------------------------

@@ -41,9 +41,9 @@ Trace and export     plain data for the frontend
 event log is still kept, so the graph can be rebuilt from scratch when a rule
 changes.
 
-Scope is Claude Code only. Hook parsing still stays in one file, the adapter, so
-a change to Claude Code's hooks affects one place and the engine can be tested
-with made-up events.
+Each app has one adapter file, so a change to Claude Code's hooks or the desktop
+app affects one place, and the engine can be tested with made-up events. Claude
+chat memories come in another way: see "Claude chat memories" in section 5.
 
 ## 3. Graph model
 
@@ -67,6 +67,7 @@ A memory is one node with a version history. Secrets sit under their memory.
 |---|---|---|
 | Source -> Memory | Source was in context before the memory was saved | Possible |
 | Unknown origin -> Memory | No recorded write explains this text | Unknown |
+| Reported source -> Memory | The assistant says the memory came from there | Reported |
 | Memory -> Memory | First was loaded before the second was saved | Possible |
 | Memory -> Memory | First mentions the second with a `[[name]]` link. Does not affect colour | Recorded |
 | Memory -> Session | Full text was read into the session | Recorded |
@@ -190,6 +191,63 @@ memories came from, after asking first. Claude Code writes an undocumented
 `originSessionId` into memories, which would help find the right transcript. We
 keep it as `claimed_session`, because anyone can edit the file.
 
+### Claude chat memories
+
+A desktop extension (`desktop/`, `adapters/claude_chat.py`) adds the memories Claude
+keeps for chats in the desktop app. Those are not files on this Mac, so the user
+asks Claude to list them and Claude passes them to a small local MCP server. A
+plugin cannot do this, because chats ignore a plugin's local server.
+
+| Tool | What it does |
+|---|---|
+| `start_import` | Returns the steps Claude must follow |
+| `add_memories` | Takes up to 25 numbered memories. Drafts stay in memory, never on disk |
+| `finish_import` | Checks for gaps, asks the user, saves, and opens the page |
+| `open_graph` | Opens the page |
+
+- **Any chat text could make Claude call these tools.** So nothing is saved until the
+  user clicks Save in a macOS dialog, which Claude cannot answer. Cancel, no answer
+  in two minutes, an error, or the app closing all save nothing.
+- **The dialog and tool results hold fixed words and counts only.** No memory text,
+  link or token goes back to Claude.
+- **Memories are marked as reported by Claude**, with "unknown origin". They were not
+  read from a file, and Claude can skip or reword them.
+- **Lost batches are caught, skipped memories are not.** Claude numbers the list, so
+  gaps show. If the total falls by more than a fifth, the user is warned.
+- **A missing memory is "not seen", never deleted.**
+- **Matching** (`reported.py`): same text, then same title, then one clear match with
+  mostly the same words. Anything uncertain becomes a new memory.
+- **Fields in the text are used, as claims** (`frontmatter.py`). Titles are often paths
+  such as `/work/plan.md`, and texts start with `name`, `description`, `sources` and
+  `aliases`. They give the label, folder, description and `[[links]]`. A link that could
+  mean two memories is not drawn. All fields have length and number limits.
+- **`sources` earns no trust.** Each word, such as `chat` or `backfill`, becomes a source
+  node with evidence "reported" and trust "unknown". The words are undocumented, and
+  "chat" does not say who wrote the content. Without the field, it is unknown origin.
+- **Saved graphs are upgraded** from their stored text when these rules change
+  (`RULES` in `update.py`), so nobody has to import again.
+- **The app may run two copies of the server.** Drafts belong to one copy, so batches
+  split between them are refused and nothing is saved.
+- **Its own database**, in `~/Library/Application Support/Agent Memory Security/`,
+  because it needs separate consent and Claude Code can delete its own data folder.
+  Nothing updates in the background. `claude_chat.py delete` deletes it all, and is
+  not offered to Claude.
+
+An export file could be added later as another caller of `reported.save`.
+
+### Permanent install
+
+`.claude-plugin/marketplace.json` lets Claude Code install the plugin from a local
+folder. Claude Code runs such a plugin directly from that folder, so install it from
+a separate clone. Then uncommitted edits here never run in real sessions, and
+`git pull` in the clone is the update.
+
+The data folder is named after how the plugin was loaded: `agent-memory-security-inline`
+with `--plugin-dir`, `agent-memory-security-memory-graph` when installed. If both are
+used, only the `--plugin-dir` copy runs, so nothing is recorded twice. Uninstalling the
+plugin or removing its marketplace deletes the installed copy's graph, unless the
+plugin is uninstalled with `--keep-data` first.
+
 ### Background updates
 
 Each hook saves its event, then applies every event the graph has not seen yet.
@@ -233,7 +291,7 @@ other tables. Trust is worked out when the graph is read, because it
 depends on time order.
 
 Event kinds: `context_start`, `user_prompt`, `source_read`, `memory_load`,
-`memory_write`, `memory_seen`, `memory_deleted`, `tool_use`.
+`memory_write`, `memory_seen`, `memory_deleted`, `memory_listed`, `tool_use`.
 
 **Never stored:** prompts, page contents, file contents, command text, or URL
 logins and query strings. Only memory text is kept, after masking.
@@ -314,7 +372,14 @@ memories. A memory with `data.text_saved` false was used but its text was not
 saved, so say that instead of showing it as empty. `data.projects` lists the projects
 that own, wrote or used it.
 
-**Link:** `source`, `target`, `kind`, `evidence` (recorded, possible, unknown),
+The graph's `origin` is `claude_code` or `claude_chat`. Chat memories have no `path`,
+but can have `reported_path` and `reported_folder` ("" is the top level). These are not
+files on this Mac. Their sources have type `reported` and `reported_by`. They also have
+`reported_by`, `last_listed` (the last import that included it) and
+`not_seen_since` (the same time if it was not in the latest import, otherwise null).
+Their `updated` is the import where the current text was first seen.
+
+**Link:** `source`, `target`, `kind`, `evidence` (recorded, possible, reported, unknown),
 `background` (0 normal, 1 instruction file, 2 index), `count`, and `times`, a list
 of `[left, arrived]` pairs in Unix seconds. For `used` links these are the first
 and last use.
@@ -346,12 +411,16 @@ hooks/hooks.json
 skills/graph/              opens the graph page, or stops its server
 skills/projects/           turns projects on or off, or deletes their data
 adapters/claude_code.py    hook data -> events
+adapters/claude_chat.py    desktop app chats -> events, over MCP
+desktop/                   the desktop extension's manifest, and build.py
 security_graph/            engine, no Claude-specific code
   events.py                event types and checks
   mask.py                  secret masking
   store.py                 SQLite
   update.py                events -> stored graph, and full rebuild
   projects.py              the chosen projects, and deleting a project's data
+  frontmatter.py           fields in a chat memory's own text, and what its [[links]] mean
+  reported.py              comparing lists of memories that an assistant reports
   sync.py                  baseline, and noticing changed memory files
   trace.py                 time-aware paths
   query.py                 data for the frontend
@@ -379,6 +448,8 @@ tests/
   command Claude is allowed to run, could still change the list of projects.
 - Deleting data does not reach backups or snapshots of the disk.
 - Work done while a session is in a project that is off is missing from its history.
+- Claude may leave out chat memories, and nothing here can tell which.
+- Chat memories pass through the chat, so they are in its history, unmasked.
 - Masking finds known patterns. It can miss an unusual secret.
 - Tools that were available but unused are not shown, because hooks do not
   report them.
@@ -416,6 +487,8 @@ Still open:
 - A memory edited outside Claude shows "unknown origin".
 - A fake secret appears nowhere in the database or export.
 - Bad input, a locked database and a missing folder all exit 0 with no output.
+- Chat imports save nothing without a click on Save, survive lost and repeated
+  batches, and send no memory text, link or token back.
 - The graph skill never prints memory text, keeps the token out of its output,
   arguments and files, leaves one server after many starts, and never stops
   another program.

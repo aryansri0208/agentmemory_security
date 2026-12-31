@@ -9,6 +9,7 @@ KINDS = {
     "memory_write",    # data: via = tool | shell, existed
     "memory_seen",     # found on disk with no recorded write. data: since, baseline
     "memory_deleted",
+    "memory_listed",   # an assistant reported it in an import. data: by, title, since
     "tool_use",        # subject is a TOOLS key or "mcp:<server>". data: failed
 }
 

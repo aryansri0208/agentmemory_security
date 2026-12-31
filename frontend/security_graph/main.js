@@ -1,13 +1,14 @@
 import { LinkExpired, getGraph, getStatus, getTrace } from "./data.js";
-import { TRUST, buildModel, moments, projectNames, projectsOf, visible, when } from "./model.js";
+import { TRUST, buildModel, columnNote, isChat, moments, projectNames, projectsOf, usedColumns, visible, when } from "./model.js";
 import { createGraph } from "./graph.js";
+import { placeOf } from "./board.js";
 import { el, itemButton, showGroup, showHelp, showNode } from "./details.js";
 
 const $ = (id) => document.getElementById(id);
 const panel = $("details");
 const graph = createGraph({ box: $("graph"), headings: $("columns"), onPick: pick });
 const expanded = new Set();
-let model, stamp, seen, names = new Map(), shownProject = null, times = [], selected = null, request = 0;
+let model, stamp, seen, names = new Map(), shownProject = null, columns, times = [], selected = null, request = 0;
 
 const latest = () => Number($("time").value) >= times.length - 1;
 const from = () => (Number($("dates").value) ? Date.now() / 1000 - Number($("dates").value) * 86400 : 0);
@@ -24,7 +25,9 @@ async function load() {
     if (next === stamp) return;
     stamp = next;
     model = buildModel(data);
+    if (isChat(model)) for (const n of model.nodes.values()) if (n.kind === "memory") Object.assign(n, placeOf(n));
     listProjects(data);
+    if (!project) describe(); // a filtered graph cannot tell
     // New data must not undo a view the user set. Another project is a new view.
     redraw(project !== shownProject || !graph.movedByHand());
     shownProject = project;
@@ -45,23 +48,34 @@ function expired(e) {
   return true;
 }
 
+function describe() {
+  columns = usedColumns(model);
+  const chat = isChat(model);
+  showLegend(chat);
+  if (!selected) showHelp(panel, chat);
+  $("kind").hidden = !chat;
+  document.title = chat ? "Claude chats: memory security graph" : "Memory security graph";
+  $("note").textContent = model.nodes.size ? columnNote(model, columns) : "";
+}
+
 function listProjects(data) {
   if ($("project").value) return; // a filtered graph does not know about the others
   names = projectNames(data.nodes.flatMap(projectsOf));
   $("project").replaceChildren(el("option", { value: "" }, "All projects"),
     ...[...names].sort(([, a], [, b]) => a.localeCompare(b)).map(([p, name]) => el("option", { value: p, title: p }, name)));
+  $("project-filter").hidden = names.size < 2;
 }
 
 function redraw(refit = true) {
   const wasLatest = latest(), at = times[Number($("time").value)];
   const base = visible(model, from(), Infinity);
-  graph.draw(model, base, expanded);
+  graph.draw(model, base, expanded, columns);
   times = moments(model).filter((t) => t >= from());
   $("time").max = Math.max(0, times.length - 1);
   $("time").value = wasLatest ? times.length : Math.max(0, times.findLastIndex((t) => t <= at));
   $("time").disabled = times.length < 2;
   $("regroup").hidden = !expanded.size;
-  say(base.nodes.size ? "" : from() ? "Nothing happened in this period." : "No memories recorded yet.");
+  say(base.nodes.size ? "" : from() ? "Nothing happened in this period." : isChat(model) ? "No chat memories imported yet." : "No memories recorded yet.");
   moveTime(refit);
 }
 
@@ -82,12 +96,12 @@ async function pick(id) {
     selected = null;
     graph.highlight(null);
     return showGroup(panel, model.groups.get(id).map((i) => model.nodes.get(i)),
-      { onPick: pick, onExpand: () => { expanded.add(id); redraw(); showHelp(panel); } });
+      { onPick: pick, onExpand: () => { expanded.add(id); redraw(); showHelp(panel, false); } });
   }
   if (!id || !model.nodes.has(id)) {
     selected = null;
     graph.highlight(null);
-    return showHelp(panel);
+    return showHelp(panel, model && isChat(model));
   }
   try {
     const trace = await getTrace(id);
@@ -106,15 +120,16 @@ function search() {
   const found = words && model ? [...model.nodes.values()].filter((n) =>
     `${n.name} ${n.label} ${n.data.description ?? ""}`.toLowerCase().includes(words)).slice(0, 20) : [];
   $("results").replaceChildren(...(found.length
-    ? found.map((n) => itemButton(n, n.kind[0].toUpperCase() + n.kind.slice(1), (id) => { closeSearch(); pick(id); }))
+    ? found.map((n) => itemButton(n, n.kind[0].toUpperCase() + n.kind.slice(1) + (n.folder ? ` · ${n.folder}` : ""), (id) => { closeSearch(); pick(id); }))
     : [el("li", { className: "muted" }, "Nothing found")]));
   $("results").hidden = !words;
 }
 function closeSearch() { $("search").value = ""; $("results").hidden = true; }
 
-$("legend").append(
-  ...Object.entries(TRUST).reverse().map(([key, t]) => el("span", { className: `trust-${key}` }, t.name)),
-  ...[["recorded", "Recorded"], ["possible", "Possible"], ["unknown", "No record"], ["mentions", "Mentions only"]].map(([key, name]) =>
+const showLegend = (chat) => $("legend").replaceChildren(
+  ...Object.entries(TRUST).reverse().filter(([key]) => !chat || [...model.nodes.values()].some((n) => n.trust === key)).map(([key, t]) => el("span", { className: `trust-${key}` }, t.name)),
+  ...(chat ? [["link", "Mentions another memory"], ["reported", "Source reported by Claude, not recorded"], ["unknown", "No record"]]
+    : [["recorded", "Recorded"], ["possible", "Possible"], ["unknown", "No record"], ["mentions", "Mentions only"]]).map(([key, name]) =>
     el("span", {}, el("i", { className: `stroke ${key}` }), name)),
   el("span", {}, "The slider shows what existed by then. Colours and traces always use the full history."));
 
@@ -145,5 +160,6 @@ function redrawKeepingSelection() {
   if (selected) pick(selected);
 }
 
-showHelp(panel);
+showLegend(false);
+showHelp(panel, false);
 load();

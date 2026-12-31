@@ -78,21 +78,28 @@ def serve(server, idle=IDLE):
 
 
 def start(folder):
-    """Start a server in its own process and return its link."""
+    """Start a server in its own process and return its link.
+
+    A new program, not a fork: Apple's SQLite crashes in a fork if it was used before.
+    """
     lock, _ = take_lock(folder)
+    child = subprocess.Popen([sys.executable, "-I", "-B", __file__, "run", str(folder), str(lock)], pass_fds=(lock,),
+                             start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, text=True)
+    with child.stdout as answer:
+        url = answer.readline().strip()  # through a pipe, so the token is in no command's arguments
+    if not url:
+        raise RuntimeError("the server did not start")
+    return url
+
+
+def run(folder, lock):
+    """The server's own process. It keeps the lock it was given until it ends."""
     server = api.Server(folder / "graph.db", 0, PAGE)  # port 0: the system picks a free one
-    pid = os.fork()
-    if pid == 0:
-        try:
-            os.setsid()
-            null = os.open(os.devnull, os.O_RDWR)
-            for fd in (0, 1, 2):
-                os.dup2(null, fd)
-            serve(server)
-        finally:
-            os._exit(0)
-    os.pwrite(lock, str(pid).encode(), 0)
-    return server.url
+    print(server.url, flush=True)
+    os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+    os.pwrite(lock, str(os.getpid()).encode(), 0)
+    serve(server)
 
 
 def open_browser(url):
@@ -107,6 +114,8 @@ def open_browser(url):
 
 
 def main():
+    if len(sys.argv) == 4 and sys.argv[1] == "run":  # only for start()
+        return run(Path(sys.argv[2]), int(sys.argv[3]))
     if len(sys.argv) != 3 or sys.argv[1] not in ("start", "link", "stop"):
         sys.exit("usage: server.py {start,link,stop} DATA_FOLDER")
     command, folder = sys.argv[1], Path(sys.argv[2])

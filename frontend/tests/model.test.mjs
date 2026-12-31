@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
-import { buildModel, clean, layout, moments, projectNames, textNote, visible, wrap } from "../security_graph/model.js";
+import { buildModel, clean, columnNote, isChat, layout, memoryNotes, moments, projectNames, textNote, usedColumns, visible, wrap } from "../security_graph/model.js";
 
 const source = (id, type = "web", trust = "outside") => ({ id, kind: "source", label: id, trust, data: { type, trust } });
 const memory = (id, at, trust = "outside") => ({ id, kind: "memory", label: id, trust, text: "", data: { first_seen: at, updated: at } });
@@ -72,6 +72,47 @@ test("tall columns wrap into strips, in order and without overlap", () => {
   }
   const memories = at.filter(([id]) => id.startsWith("m")).map(([, p]) => p.x);
   assert.ok(new Set(memories).size > 1 && Math.max(...memories) < positions.get("s").x && positions.get("s").x < positions.get("shell").x);
+});
+
+test("columns the whole graph never uses are left out", () => {
+  const nodes = [source("u", "unknown", "unknown"), ...Array.from({ length: 60 }, (_, i) => memory(`m${i}`, i + 1, "unknown"))];
+  const m = buildModel({ nodes, links: nodes.slice(1).map((n) => link("u", n.id, "shaped", [[0, 0]], { evidence: "unknown" })) });
+  assert.deepEqual(usedColumns(m), ["source", "memory"]);
+  assert.equal(usedColumns(example()).length, 4);
+  assert.equal(usedColumns(buildModel({ nodes: [], links: [] })).length, 4);
+  const { positions, centres } = layout(m, visible(m, 0, Infinity), (id) => id, undefined, usedColumns(m));
+  assert.equal(centres.length, 2);
+  assert.equal(positions.size, 61);
+});
+
+const reported = (id, more = {}) => {
+  const n = memory(id, 1000, "unknown");
+  Object.assign(n.data, { reported_by: "Claude", last_listed: 2000, not_seen_since: null, projects: ["Claude chats"], versions: 1, text_saved: true }, more);
+  return n;
+};
+
+test("a chat graph is recognised and says why columns are missing", () => {
+  const chat = buildModel({ origin: "claude_chat", nodes: [source("u", "unknown", "unknown"), reported("m")], links: [] });
+  assert.equal(isChat(chat), true);
+  assert.match(columnNote(chat, usedColumns(chat)), /^Every memory here has unknown origin.*Claude does not report which chats/);
+  const code = buildModel({ origin: "claude_code", nodes: [source("u", "unknown", "unknown"), memory("m", 1)], links: [] });
+  assert.equal(isChat(code), false);
+  assert.equal(columnNote(code, usedColumns(code)), "No sessions or tools recorded yet.");
+  assert.equal(columnNote(example(), usedColumns(example())), "");
+  assert.deepEqual([...projectNames(["Claude chats"]).values()], ["Claude chats"]);
+});
+
+test("a chat memory says who reported it, and never that it was deleted", () => {
+  const now = memoryNotes(reported("m")).join(" ");
+  assert.match(now, /Reported by Claude in a chat, not read from a file/);
+  assert.match(now, /First seen with this text/);
+  assert.doesNotMatch(now, /last changed|Not in the latest/);
+  const missing = memoryNotes(reported("m", { not_seen_since: 2000, versions: 2 })).join(" ");
+  assert.match(missing, /Not in the latest import\. Last seen .*may still exist/);
+  assert.match(missing, /may not be a real change/);
+  assert.doesNotMatch(missing, /delete/i);
+  const file = memory("m", 1000); file.data.versions = 1;
+  assert.match(memoryNotes(file).join(" "), /^1 version, last changed/);
 });
 
 test("projects show a short name, longer only when two would match", () => {

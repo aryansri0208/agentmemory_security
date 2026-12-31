@@ -7,6 +7,7 @@ export const TRUST = { // least trusted first
   you: { name: "You", mark: "●", about: "Only text you typed is known to have reached this." },
 };
 const NORMAL = 0, INSTRUCTION = 1;
+const byName = new Intl.Collator(undefined, { numeric: true }); // 2 before 10
 export const BOX = { width: 190, height: 44 };
 const GUTTER = 110;                            // between the four columns
 const LOOSE = 64, TIGHT = 52, STRIP = 204;     // row height, row height once wrapped, strip width
@@ -38,6 +39,42 @@ export function projectNames(paths) {
 
 export const projectsOf = (n) => n.data.projects ?? (n.data.project ? [n.data.project] : []);
 
+// Chat memories live in their own graph. They are what Claude said it remembers, not files we read.
+// A source Claude named itself could be called anything, even "You", so always say whose word it is.
+export const sourceName = (n) => (n.data.type === "reported" ? `Claude says “${shorten(clean(n.label), 14)}”` : shorten(n.name));
+
+// The trust level every item shares, if there is only one. Then each box need not repeat it.
+export function sharedTrust(model) {
+  const levels = new Set([...model.nodes.values()].filter((n) => n.kind !== "tool").map((n) => n.trust));
+  return levels.size === 1 ? [...levels][0] : null;
+}
+
+export const isChat = (model) => model.origin === "claude_chat";
+
+// Why some columns are missing, or nothing if they are all there.
+export function columnNote(model, columns) {
+  const missing = COLUMNS.filter((kind) => !columns.includes(kind)).map((kind) => `${kind}s`);
+  if (!missing.length) return "";
+  if (isChat(model)) {
+    return (sharedTrust(model) === "unknown" ? "Every memory here has unknown origin. " : "")
+      + "Sessions and tools are not shown, because Claude does not report which chats used a memory.";
+  }
+  const list = missing.length > 1 ? `${missing.slice(0, -1).join(", ")} or ${missing.at(-1)}` : missing[0];
+  return `No ${list} recorded yet.`;
+}
+
+// Notes about a memory's record: where it came from, and how current it is.
+export function memoryNotes({ data: d }) {
+  if (!d.updated || d.text_saved === false) return d.deleted ? ["Deleted."] : []; // without text, the times are only of use
+  const versions = `${d.versions} ${d.versions === 1 ? "version" : "versions"}`;
+  if (!d.reported_by) return [`${versions}, last changed ${when(d.updated)}${d.deleted ? ". Deleted." : ""}`];
+  const notes = [`Reported by ${clean(d.reported_by)} in a chat, not read from a file.`,
+    `First seen with this text ${when(d.updated)}.`];
+  if (d.versions > 1) notes.push(`${versions} of the text. Claude may word a memory differently each time, so this may not be a real change.`);
+  if (d.not_seen_since) notes.push(`Not in the latest import. Last seen ${when(d.not_seen_since)}. Claude may have left it out, so it may still exist.`);
+  return notes;
+}
+
 // Text that was never saved is not the same as an empty memory.
 export const textNote = (n) => (n.data.text_saved === false
   ? "Not saved, because this memory is outside the projects you turned on or in a shared folder."
@@ -65,7 +102,7 @@ export function buildModel(graph) {
     links.set(id, link);
   }
   for (const [id, n] of nodes) if (n.kind === "secret") nodes.delete(id);
-  return { nodes, links: [...links.values()], secrets, background, groups: fileGroups(nodes, links.values()) };
+  return { origin: graph.origin, nodes, links: [...links.values()], secrets, background, groups: fileGroups(nodes, links.values()) };
 }
 
 // Repo files with exactly the same targets become one item.
@@ -115,6 +152,12 @@ export function visible(model, lo, hi) {
   return { nodes, links };
 }
 
+// The columns with anything in them. Give it the whole graph: one emptied by a filter should stay.
+export function usedColumns(model) {
+  const kinds = new Set([...model.nodes.values()].map((n) => n.kind));
+  return kinds.size ? COLUMNS.filter((kind) => kinds.has(kind)) : COLUMNS;
+}
+
 // How many rows and strips each column needs, so that everything fits the view with the largest labels.
 // Columns stay single while that is readable. Taller ones wrap into strips side by side.
 export function wrap(counts, view) {
@@ -135,16 +178,16 @@ export function wrap(counts, view) {
 }
 
 // The four columns keep their order. Rows are ordered to keep linked items near each other.
-export function layout(model, shown, repOf, view = { width: 1100, height: 700 }) {
-  const columns = COLUMNS.map(() => new Map());
+export function layout(model, shown, repOf, view = { width: 1100, height: 700 }, kinds = COLUMNS) {
+  const columns = kinds.map(() => new Map());
   for (const id of shown.nodes) {
-    const n = model.nodes.get(id), column = COLUMNS.indexOf(n.kind);
+    const n = model.nodes.get(id), column = kinds.indexOf(n.kind);
     if (column >= 0) columns[column].set(repOf(id), n);
   }
   const rank = Object.keys(TRUST);
   const order = columns.map((c) => [...c].sort(([, a], [, b]) =>
     (rank.indexOf(a.trust) + 9) % 9 - (rank.indexOf(b.trust) + 9) % 9
-    || (b.data.started ?? 0) - (a.data.started ?? 0) || (a.name < b.name ? -1 : 1)).map(([id]) => id));
+    || (b.data.started ?? 0) - (a.data.started ?? 0) || byName.compare(a.name, b.name)).map(([id]) => id));
   const near = new Map();
   for (const l of model.links) {
     if (!shown.links.has(l.id)) continue;

@@ -1,7 +1,7 @@
 // The only file that knows where data comes from. A hosted version replaces this one.
 // A restart changes the address and the token, so reloading the old page is never enough.
-const REOPEN = "Run /agent-memory-security:graph in Claude Code again. If you started the server in a terminal, "
-  + "start it again if needed and open the newest link it printed.";
+const REOPEN = "Open the graph again: run /agent-memory-security:graph in Claude Code, or ask Claude in the desktop app "
+  + "to open your memory graph. If you started the server in a terminal, use the newest link it printed.";
 
 export class LinkExpired extends Error {}
 

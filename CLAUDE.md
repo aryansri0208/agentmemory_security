@@ -10,11 +10,14 @@ attacker could use, tests them with simulated attacks, and suggests fixes.
 - Python 3 standard library and SQLite for the engine. The graph view is a
   local web frontend in `frontend/` that reads JSON from a localhost API, so
   it can become a hosted web app later.
-- Graph data lives in ${CLAUDE_PLUGIN_DATA}, never in the user's repo.
+- Claude Code graph data lives in ${CLAUDE_PLUGIN_DATA}. Claude chat memories
+  have their own database in ~/Library/Application Support/Agent Memory
+  Security/. Neither is ever in the user's repo.
 
 ## Phases (build only the current one)
 Current phase: 1
-1. Memory graph: auto-setup, sources, links, graph view
+1. Memory graph: auto-setup, sources, links, graph view, and Claude chat
+   memories through a skill and a local MCP server in the desktop app
 2. Weak-point scan: untrusted source -> memory -> risky tool, secret leaks
 3. Attack simulation in a sandbox, with harmless controls
 4. Fixes: suggest, then apply only after user approval

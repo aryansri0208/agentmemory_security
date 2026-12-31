@@ -51,6 +51,7 @@ def load_graph(conn, project=None):
             nodes = {i: n for i, n in nodes.items() if n["kind"] == "memory" or i in used}
         return {
             "schema": 1, "generated": time.time(), "status": status(conn),
+            "origin": get_meta(conn, "origin", "claude_code"),
             "nodes": list(nodes.values()),
             "links": [{"source": s, "target": t, "kind": k, "evidence": e, "background": b, **link}
                       for (s, t, k, e, b), link in links.items()],
