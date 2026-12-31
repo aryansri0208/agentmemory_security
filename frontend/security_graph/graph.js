@@ -1,5 +1,5 @@
 // Draws the model with Cytoscape.js. Labels are painted on a canvas, so they are never treated as HTML.
-import { COLUMNS, TRUST, layout, shorten } from "./model.js";
+import { BOX, COLUMNS, TRUST, layout, shorten } from "./model.js";
 
 const HEADINGS = { source: "Sources", memory: "Memories", session: "Sessions", tool: "Tools" };
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(`--${name}`).trim();
@@ -8,9 +8,9 @@ function style() {
   const text = css("text"), edge = css("edge");
   return [
     { selector: "node", style: {
-      shape: "round-rectangle", width: 190, height: 44, label: "data(label)", color: text,
+      shape: "round-rectangle", ...BOX, label: "data(label)", color: text,
       "background-color": css("surface"), "border-width": 2, "border-color": css("none"),
-      "font-family": "system-ui, sans-serif", "font-size": 12, "line-height": 1.3,
+      "font-family": "system-ui, sans-serif", "font-size": 12, "min-zoomed-font-size": 4 * devicePixelRatio, "line-height": 1.3,
       "text-wrap": "wrap", "text-max-width": 186, "text-valign": "center", "text-halign": "center" } },
     ...Object.keys(TRUST).map((t) => ({ selector: `node[trust = "${t}"]`, style: { "border-color": css(t) } })),
     { selector: "node[group]", style: { "border-style": "double", "border-width": 5 } },
@@ -23,6 +23,7 @@ function style() {
       "curve-style": "unbundled-bezier", "edge-distances": "endpoints",
       "control-point-distances": "data(bend)", "control-point-weights": 0.5,
       "target-endpoint": "50% 0" } },
+    { selector: "edge[back]", style: { "source-endpoint": "-50% 0", "target-endpoint": "50% 0" } },
     { selector: "edge[kind = 'mentions']", style: { width: 1, opacity: 0.55, "target-arrow-shape": "vee" } },
     { selector: ".faded", style: { opacity: 0.15 } },
     { selector: "edge.traced", style: { width: 3, "line-color": text, "target-arrow-color": text, "z-index": 5 } },
@@ -33,8 +34,9 @@ function style() {
 
 export function createGraph({ box, headings, onPick }) {
   const cy = cytoscape({ container: box, style: style(), userZoomingEnabled: false, autoungrabify: true,
-    boxSelectionEnabled: false, autounselectify: true, minZoom: 0.2, maxZoom: 2.5 });
-  let repOf = (id) => id;
+    boxSelectionEnabled: false, autounselectify: true, minZoom: 0.002, maxZoom: 2.5 });
+  let repOf = (id) => id, centres = COLUMNS.map((_, i) => 95 + i * 300);
+  let byHand = false; // the user moved or zoomed the view since it was last fitted
 
   const labels = COLUMNS.map((kind) => {
     const span = document.createElement("span");
@@ -42,32 +44,33 @@ export function createGraph({ box, headings, onPick }) {
     headings.append(span);
     return span;
   });
-  const moveHeadings = () => labels.forEach((el, i) => { el.style.left = `${cy.pan().x + i * 300 * cy.zoom()}px`; });
+  const moveHeadings = () => labels.forEach((el, i) => { el.style.left = `${cy.pan().x + centres[i] * cy.zoom()}px`; });
   cy.on("viewport resize", moveHeadings);
-  cy.pan({ x: 125, y: 0 }); // so the headings fit before anything is drawn
+  cy.pan({ x: 30, y: 0 }); // so the headings fit before anything is drawn
+  cy.on("dragpan", () => { byHand = true; });
+  cy.on("resize", () => { if (!byHand) fit(); });
   cy.on("tap", (e) => onPick(e.target === cy || e.target.isEdge() ? null : e.target.id()));
   cy.on("mouseover", "node", () => { box.style.cursor = "pointer"; });
   cy.on("mouseout", "node", () => { box.style.cursor = ""; });
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => cy.style(style()));
 
-  const zoomBy = (factor, at = { x: cy.width() / 2, y: cy.height() / 2 }) =>
+  const zoomBy = (factor, at = { x: cy.width() / 2, y: cy.height() / 2 }) => {
+    byHand = true;
     cy.zoom({ level: cy.zoom() * factor, renderedPosition: at });
+  };
   box.addEventListener("wheel", (e) => { // scroll moves, ctrl/cmd + scroll or a pinch zooms
     e.preventDefault();
     if (e.ctrlKey || e.metaKey) zoomBy(Math.exp(-e.deltaY / 200), { x: e.offsetX, y: e.offsetY });
-    else cy.panBy({ x: -e.deltaX, y: -e.deltaY });
+    else { byHand = true; cy.panBy({ x: -e.deltaX, y: -e.deltaY }); }
   }, { passive: false });
 
+  // Show everything on display, as large as fits. Small graphs are not blown up.
   function fit() {
-    const all = cy.elements();
-    if (!all.length) return;
-    cy.fit(all, 30);
-    if (cy.zoom() > 1.15) { cy.zoom(1.15); cy.center(all); }
-    if (cy.zoom() < 0.55) { // too tall to read: keep it readable and start at the top
-      cy.zoom(Math.min(0.8, (cy.width() - 40) / 1100));
-      cy.center(all);
-      cy.panBy({ x: 0, y: 20 - all.renderedBoundingBox().y1 });
-    }
+    const shown = cy.nodes().not(".later");
+    if (!shown.length) return;
+    byHand = false;
+    cy.fit(shown, 24);
+    if (cy.zoom() > 1.15) { cy.zoom(1.15); cy.center(shown); }
     moveHeadings();
   }
 
@@ -76,7 +79,9 @@ export function createGraph({ box, headings, onPick }) {
     const members = new Map();
     for (const [key, ids] of model.groups) if (!expanded.has(key)) for (const id of ids) members.set(id, key);
     repOf = (id) => members.get(id) ?? id;
-    const at = layout(model, base, repOf), elements = new Map();
+    const placed = layout(model, base, repOf, { width: cy.width() - 48, height: cy.height() - 48 });
+    const at = placed.positions, elements = new Map();
+    centres = placed.centres;
     for (const id of base.nodes) {
       const n = model.nodes.get(id), rep = repOf(id);
       if (elements.has(rep) || !at.has(rep)) continue;
@@ -92,6 +97,7 @@ export function createGraph({ box, headings, onPick }) {
       const source = repOf(l.source), target = repOf(l.target), id = `${source}|${target}|${l.group}`;
       if (!base.links.has(l.id) || elements.has(id)) continue;
       const data = { id, source, target, evidence: l.evidence, kind: l.group };
+      if (at.get(source).x > at.get(target).x) data.back = 1; // to a strip further left
       if (at.get(source).x === at.get(target).x) {
         const dy = at.get(target).y - at.get(source).y;
         data.bend = -Math.sign(dy) * Math.min(130, 40 + Math.abs(dy) / 4);
@@ -100,7 +106,7 @@ export function createGraph({ box, headings, onPick }) {
     }
     cy.elements().remove();
     cy.add([...elements.values()]);
-    fit();
+    moveHeadings();
   }
 
   function showOnly(model, now) {
@@ -128,5 +134,5 @@ export function createGraph({ box, headings, onPick }) {
     if (b.x1 < 0 || b.y1 < 0 || b.x2 > cy.width() || b.y2 > cy.height()) cy.center(node);
   }
 
-  return { draw, showOnly, highlight, reveal, fit, zoomBy, cy };
+  return { draw, showOnly, highlight, reveal, fit, zoomBy, movedByHand: () => byHand };
 }

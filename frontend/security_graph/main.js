@@ -1,5 +1,5 @@
 import { LinkExpired, getGraph, getStatus, getTrace } from "./data.js";
-import { TRUST, buildModel, moments, visible, when } from "./model.js";
+import { TRUST, buildModel, moments, projectNames, projectsOf, visible, when } from "./model.js";
 import { createGraph } from "./graph.js";
 import { el, itemButton, showGroup, showHelp, showNode } from "./details.js";
 
@@ -7,7 +7,7 @@ const $ = (id) => document.getElementById(id);
 const panel = $("details");
 const graph = createGraph({ box: $("graph"), headings: $("columns"), onPick: pick });
 const expanded = new Set();
-let model, stamp, seen, times = [], selected = null, request = 0;
+let model, stamp, seen, names = new Map(), shownProject = null, times = [], selected = null, request = 0;
 
 const latest = () => Number($("time").value) >= times.length - 1;
 const from = () => (Number($("dates").value) ? Date.now() / 1000 - Number($("dates").value) * 86400 : 0);
@@ -19,13 +19,15 @@ function say(text) {
 
 async function load() {
   try {
-    const data = await getGraph($("project").value);
-    const next = JSON.stringify([$("project").value, data.nodes, data.links]);
+    const project = $("project").value, data = await getGraph(project);
+    const next = JSON.stringify([project, data.nodes, data.links]);
     if (next === stamp) return;
     stamp = next;
     model = buildModel(data);
     listProjects(data);
-    redraw();
+    // New data must not undo a view the user set. Another project is a new view.
+    redraw(project !== shownProject || !graph.movedByHand());
+    shownProject = project;
     if (selected) await pick(selected);
   } catch (e) {
     if (!expired(e)) say(e.message);
@@ -39,18 +41,18 @@ function expired(e) {
   document.removeEventListener("visibilitychange", check);
   request++; // ignore answers still on their way
   if (!model) say("");
-  panel.replaceChildren(el("h2", {}, "Open the newest link"), el("p", {}, e.message));
+  panel.replaceChildren(el("h2", {}, "Open the graph again"), el("p", {}, e.message));
   return true;
 }
 
 function listProjects(data) {
   if ($("project").value) return; // a filtered graph does not know about the others
-  const all = new Set(data.nodes.flatMap((n) => n.data.projects ?? (n.data.project ? [n.data.project] : [])));
+  names = projectNames(data.nodes.flatMap(projectsOf));
   $("project").replaceChildren(el("option", { value: "" }, "All projects"),
-    ...[...all].sort().map((p) => el("option", { value: p, title: p }, p.split("/").pop() || p)));
+    ...[...names].sort(([, a], [, b]) => a.localeCompare(b)).map(([p, name]) => el("option", { value: p, title: p }, name)));
 }
 
-function redraw() {
+function redraw(refit = true) {
   const wasLatest = latest(), at = times[Number($("time").value)];
   const base = visible(model, from(), Infinity);
   graph.draw(model, base, expanded);
@@ -60,13 +62,14 @@ function redraw() {
   $("time").disabled = times.length < 2;
   $("regroup").hidden = !expanded.size;
   say(base.nodes.size ? "" : from() ? "Nothing happened in this period." : "No memories recorded yet.");
-  moveTime();
+  moveTime(refit);
 }
 
-function moveTime() {
+function moveTime(refit = true) {
   const at = latest() ? Infinity : times[Number($("time").value)];
   const now = visible(model, from(), at);
   graph.showOnly(model, now);
+  if (refit) graph.fit();
   $("time-label").textContent = latest() ? "Now" : when(at);
   $("time").setAttribute("aria-valuetext", $("time-label").textContent);
   const n = [...now.nodes].filter((id) => model.nodes.get(id).kind === "memory").length;
@@ -92,7 +95,7 @@ async function pick(id) {
     selected = id;
     graph.highlight(id, trace);
     graph.reveal(id);
-    showNode(panel, model, model.nodes.get(id), trace, pick);
+    showNode(panel, model, model.nodes.get(id), trace, names, pick);
   } catch (e) {
     if (!expired(e) && mine === request) panel.replaceChildren(el("p", {}, e.message));
   }
@@ -117,7 +120,7 @@ $("legend").append(
 
 $("project").onchange = () => { expanded.clear(); pick(null); load(); };
 $("dates").onchange = redrawKeepingSelection;
-$("time").oninput = moveTime;
+$("time").oninput = () => moveTime();
 $("search").oninput = search;
 $("regroup").onclick = () => { expanded.clear(); redrawKeepingSelection(); };
 $("fit").onclick = () => graph.fit();

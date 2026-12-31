@@ -1,5 +1,5 @@
 // The side panel. Everything is added as text, never as HTML.
-import { TRUST, clean, when } from "./model.js";
+import { TRUST, clean, projectsOf, textNote, when } from "./model.js";
 
 const KIND = { source: "Source", memory: "Memory", session: "Session", tool: "Tool" };
 const EVIDENCE = { recorded: "Recorded", possible: "Possible", unknown: "No record" };
@@ -41,7 +41,7 @@ function times(link) {
   return when(to);
 }
 
-export function showNode(panel, model, node, trace, onPick) {
+export function showNode(panel, model, node, trace, names, onPick) {
   const direct = new Map();
   for (const l of model.links) {
     if (l.group !== "influence") continue;
@@ -67,9 +67,16 @@ export function showNode(panel, model, node, trace, onPick) {
   if (trust) out.push(el("p", { className: `trust-${node.trust}` }, trust.name), el("p", { className: "muted" }, trust.about));
   else if (node.kind !== "tool") out.push(el("p", { className: "muted" }, "No source is recorded for this."));
   if (d.description) out.push(el("p", {}, clean(d.description)));
-  const place = d.path ?? d.project ?? (node.kind === "source" ? node.label : "");
+  const place = d.path ?? (node.kind === "source" ? node.label : "");
   if (place && clean(place) !== node.name) out.push(el("p", { className: "muted" }, clean(place)));
-  if (node.kind === "memory" && d.updated) {
+  const projects = projectsOf(node);
+  if (projects.length) {
+    out.push(el("p", { className: "muted" }, node.kind === "memory" ? "Owned, changed or used by: " : "Project: ",
+      ...projects.flatMap((p, i) => [i ? ", " : "", el("span", { title: clean(p) }, names.get(p) ?? clean(p))])));
+    if (node.kind === "session") out.push(el("p", { className: "muted" }, clean(d.project)));
+  }
+  // Without saved text, the only times known are when it was used.
+  if (node.kind === "memory" && d.updated && d.text_saved !== false) {
     out.push(el("p", { className: "muted" },
       `${d.versions} ${d.versions === 1 ? "version" : "versions"}, last changed ${when(d.updated)}${d.deleted ? ". Deleted." : ""}`));
   }
@@ -95,7 +102,10 @@ export function showNode(panel, model, node, trace, onPick) {
     const n = new Set(background.map((l) => l.target)).size;
     out.push(el("p", { className: "muted" }, `Loaded in the background of ${n} ${n === 1 ? "session" : "sessions"}. Not drawn.`));
   }
-  if (node.kind === "memory") out.push(el("h3", {}, "Current text"), el("pre", {}, node.text || "(empty)"));
+  if (node.kind === "memory") {
+    const note = textNote(node);
+    out.push(el("h3", {}, "Current text"), note ? el("p", { className: "muted" }, note) : el("pre", {}, node.text));
+  }
   panel.replaceChildren(...out);
   panel.scrollTop = 0;
 }

@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
-import { buildModel, clean, layout, moments, visible } from "../security_graph/model.js";
+import { buildModel, clean, layout, moments, projectNames, textNote, visible, wrap } from "../security_graph/model.js";
 
 const source = (id, type = "web", trust = "outside") => ({ id, kind: "source", label: id, trust, data: { type, trust } });
 const memory = (id, at, trust = "outside") => ({ id, kind: "memory", label: id, trust, text: "", data: { first_seen: at, updated: at } });
@@ -56,9 +56,36 @@ test("repo files with the same links are grouped", () => {
 });
 
 test("each kind has its own column and nothing overlaps", () => {
-  const m = example(), at = layout(m, visible(m, 0, Infinity), (id) => id);
-  assert.deepEqual(["web", "m1", "s", "shell"].map((id) => at.get(id).x), [0, 300, 600, 900]);
+  const m = example(), at = layout(m, visible(m, 0, Infinity), (id) => id).positions;
+  assert.deepEqual(["web", "m1", "s", "shell"].map((id) => at.get(id).x), [95, 395, 695, 995]);
   assert.equal(new Set([...at.values()].map((p) => `${p.x},${p.y}`)).size, 5);
+});
+
+test("tall columns wrap into strips, in order and without overlap", () => {
+  const view = { width: 1100, height: 700 };
+  assert.deepEqual(wrap([5, 8, 6, 5], view).strips, [1, 1, 1, 1]);
+  const nodes = Array.from({ length: 200 }, (_, i) => memory(`m${i}`, i + 1)).concat(tool("shell"), session("s", 1));
+  const m = buildModel({ nodes, links: [link("s", "shell", "used", [[1, 1]])] });
+  const { positions } = layout(m, visible(m, 0, Infinity), (id) => id, view), at = [...positions];
+  for (const [i, [a, p]] of at.entries()) for (const [b, q] of at.slice(i + 1)) {
+    assert.ok(Math.abs(p.x - q.x) >= 190 || Math.abs(p.y - q.y) >= 44, `${a} overlaps ${b}`);
+  }
+  const memories = at.filter(([id]) => id.startsWith("m")).map(([, p]) => p.x);
+  assert.ok(new Set(memories).size > 1 && Math.max(...memories) < positions.get("s").x && positions.get("s").x < positions.get("shell").x);
+});
+
+test("projects show a short name, longer only when two would match", () => {
+  const names = projectNames(["/home/me/work/shop", "/home/me/old/shop", "/home/me/blog", "/home/me/blog", "/shop"]);
+  assert.deepEqual(Object.fromEntries(names), { "/home/me/work/shop": "work/shop", "/home/me/old/shop": "old/shop", "/home/me/blog": "blog", "/shop": "shop" });
+  const nested = [...projectNames(["/a/shop", "/x/a/shop", "/y/x/a/shop"]).values()];
+  assert.equal(new Set(nested).size, 3);
+});
+
+test("text that was not saved is never called empty", () => {
+  const note = (text, data) => textNote({ text, data });
+  assert.match(note("", { text_saved: false }), /Not saved.*projects you turned on.*shared folder/);
+  assert.match(note("", { text_saved: true }), /empty/);
+  assert.equal(note("hello", { text_saved: true }), "");
 });
 
 test("names lose characters that could disguise them", () => {

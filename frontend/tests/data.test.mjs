@@ -32,3 +32,11 @@ test("a new link in an open tab is picked up", () => {
   assert.equal(stored.get("token"), "newer");
   assert.equal(reloads, 1);
 });
+
+test("both dead ends say how to open the graph again", async () => {
+  const help = /\/agent-memory-security:graph.*terminal.*newest link/;
+  status = 401;
+  await assert.rejects(data.getStatus(), help);
+  globalThis.fetch = async () => { throw new TypeError("connection refused"); };
+  await assert.rejects(data.getStatus(), help);
+});

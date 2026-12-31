@@ -2,7 +2,7 @@
   color-scheme: light dark;
   --surface: #ffffff; --panel: #f7f7f6; --line: #dcdcda; --text: #191919; --text-2: #666666;
   --edge: #8a8a88; --select: #191919;
-  --you: #257de0; --unverified: #00b894; --outside: #f47230; --unknown: #8a8a88; --none: #b9b9b6;
+  --you: #257de0; --unverified: #009e80; --outside: #e05a18; --unknown: #8a8a88; --none: #b9b9b6;
 }
 @media (prefers-color-scheme: dark) {
   :root {

@@ -71,6 +71,12 @@ class PageTest(unittest.TestCase):
         self.assertTrue(links)
         self.assertLessEqual({key(k) for k in links}, known)
 
+    def test_memory_from_a_project_that_is_off_has_no_text(self):
+        nodes = {n["label"]: n for n in self.json("/api/graph")["nodes"] if n["kind"] == "memory"}
+        self.assertEqual((nodes["team-tips"]["text"], nodes["team-tips"]["data"]["text_saved"]), ("", False))
+        self.assertEqual(nodes["team-tips"]["trust"], "unknown")
+        self.assertEqual([n["label"] for n in nodes.values() if n["data"]["text_saved"] is not True], ["team-tips"])
+
     def test_fake_secret_is_masked(self):
         self.assertNotIn(demo.FAKE_TOKEN, self.get("/api/graph")[1].decode())
 

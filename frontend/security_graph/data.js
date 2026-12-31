@@ -1,4 +1,8 @@
 // The only file that knows where data comes from. A hosted version replaces this one.
+// A restart changes the address and the token, so reloading the old page is never enough.
+const REOPEN = "Run /agent-memory-security:graph in Claude Code again. If you started the server in a terminal, "
+  + "start it again if needed and open the newest link it printed.";
+
 export class LinkExpired extends Error {}
 
 // The link carries a token after "#". Keep it for this tab only, and out of the address bar and history.
@@ -19,11 +23,11 @@ async function get(path, args = {}) {
   try {
     response = await fetch(`/api/${path}?${query}`, { headers: { "X-Token": sessionStorage.getItem("token") ?? "" } });
   } catch {
-    throw new Error("The local server has stopped. Start it again, then reload this page.");
+    throw new Error(`The local server has stopped. ${REOPEN}`);
   }
   if (response.status === 401) {
     sessionStorage.removeItem("token");
-    throw new LinkExpired("This page needs the newest link. Open the one printed by the server.");
+    throw new LinkExpired(`This page's link is missing its token or is out of date. ${REOPEN}`);
   }
   if (response.status === 503) throw new Error("No memories recorded yet.");
   if (!response.ok) throw new Error("Could not read the graph.");

@@ -99,6 +99,8 @@ def build(folder, now=None):
     add(t, "context_start", session="s7", source="startup")
     load(t + 20, "answer-style", "s7")
     load(t + 25, "code-layout", "s7")
+    # Used from a project that is not turned on, so its text was never saved.
+    add(t + 30, "memory_load", root / "other" / "memory" / "team-tips.md", "s7", background=0)
     for i in range(4):
         add(t + 60 + i * 90, "tool_use", "edit_files", "s7")
 
