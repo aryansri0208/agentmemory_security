@@ -1,0 +1,12 @@
+{
+  "name": "memory-graph",
+  "description": "Private, local graphs of what Claude remembers.",
+  "owner": { "name": "Agent Memory Security" },
+  "plugins": [
+    {
+      "name": "agent-memory-security",
+      "source": "./",
+      "description": "Keeps a private, local graph of what shaped Claude Code's memories and what they could affect."
+    }
+  ]
+}
