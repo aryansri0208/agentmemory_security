@@ -233,7 +233,13 @@ python3 -m security_graph serve --db PATH [--port 8765] [--static frontend/FOLDE
 | `GET /api/status` | Same as `status`. Cheap, so poll this and reload the graph when `events` changes |
 | `GET /` and other paths | Files from the `--static` folder, if given |
 
-Errors are `{"error": "message"}`: 400 missing `node`, 403 unexpected caller, 404
+Every `/api/` request needs an `X-Token` header. The server makes a new token
+each time it starts and prints a link, `http://127.0.0.1:PORT/#token=TOKEN`. In
+Python, `api.Server` has it as `.token` and `.url`. The page's own files need no
+token, because they hold no memory data.
+
+Errors are `{"error": "message"}`: 400 missing `node`, 401 missing or wrong
+token, 403 unexpected caller, 404
 not found, 405 not a GET, 500 unreadable database, 503 no graph yet.
 
 - Listens on `127.0.0.1` only, and opens the database read-only. Unlike the
@@ -244,8 +250,13 @@ not found, 405 not a GET, 500 unreadable database, 503 no graph yet.
   page itself, but never `/api/`.
 - Pages may load only their own files. Inline scripts and CDNs are blocked;
   inline styles are allowed.
-- There is no login. Any program running on this computer, including under
-  another user account, can read the masked graph while the server runs.
+- The caller is checked first, then the token, then the request. So a caller
+  without the token cannot learn which endpoints or nodes exist.
+- The token is never written to disk or logged. The page should remove it from the
+  address bar, keep it in `sessionStorage`, and drop it on a 401. Do not pass the
+  link or token to a shell command, because other accounts may see its arguments.
+- The token stops other accounts and programs without access to your files. It
+  cannot stop a program running as you, which can read the database directly.
 
 ### Format
 

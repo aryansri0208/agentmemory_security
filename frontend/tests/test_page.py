@@ -24,10 +24,10 @@ class PageTest(unittest.TestCase):
         cls.server.server_close()
         cls.tmp.cleanup()
 
-    def get(self, path):
+    def get(self, path, token=True):
         c = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=10)
         self.addCleanup(c.close)
-        c.request("GET", path)
+        c.request("GET", path, headers={"X-Token": self.server.token} if token else {})
         r = c.getresponse()
         return r, r.read()
 
@@ -45,8 +45,12 @@ class PageTest(unittest.TestCase):
     def test_every_page_file_is_served(self):
         for path in ("/", "/style.css", "/main.js", "/data.js", "/model.js", "/graph.js", "/details.js",
                      "/vendor/cytoscape.min.js"):
-            self.assertEqual(self.get(path)[0].status, 200, path)
+            self.assertEqual(self.get(path, token=False)[0].status, 200, path)
         self.assertEqual(self.get("/demo.py")[0].status, 404)
+
+    def test_data_needs_the_token(self):
+        for path in ("/api/graph", "/api/status", "/api/trace?node=x"):
+            self.assertEqual(self.get(path, token=False)[0].status, 401, path)
 
     def test_web_page_reaches_shell_through_two_memories(self):
         shell = self.trace(self.find("Run shell commands", "tool"))

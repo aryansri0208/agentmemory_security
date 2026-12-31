@@ -2,10 +2,15 @@
 
 Any website you visit can make your browser send requests to 127.0.0.1. So every
 request must name this server as its host, and must not come from another site.
+
+Other accounts and programs on this computer can connect too. So every /api/
+request must also carry a token that is made fresh each time the server starts.
 """
+import hmac
 import json
 import mimetypes
 import os
+import secrets
 import socketserver
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -40,6 +45,7 @@ class Handler(BaseHTTPRequestHandler):
             url = urlsplit(self.path)
             self._check_caller(is_api=url.path.startswith("/api/"))
             if url.path.startswith("/api/"):
+                self._check_token()
                 kind, body = "application/json", json.dumps(self._api(url)).encode()
             else:
                 kind, body = self._file(url.path)
@@ -71,6 +77,12 @@ class Handler(BaseHTTPRequestHandler):
                         and self.headers.get("Sec-Fetch-Dest") == "document")
         if self.headers.get("Sec-Fetch-Site", "none") not in ("same-origin", "none") and not opening_page:
             raise Problem(403, "unexpected origin")
+
+    def _check_token(self):
+        given = self.headers.get_all("X-Token") or []
+        if len(given) != 1 or not hmac.compare_digest(given[0].encode("latin-1", "replace"),
+                                                      self.server.token.encode()):
+            raise Problem(401, "token required")
 
     def _api(self, url):
         given = {k: v[-1] for k, v in parse_qs(url.query).items()}
@@ -125,7 +137,13 @@ class Server(ThreadingHTTPServer):
     def __init__(self, db, port=0, static=None):
         self.db = os.fspath(db)
         self.static = Path(static).resolve() if static else None
+        self.token = secrets.token_urlsafe(32)  # kept in memory only
         super().__init__((HOST, port), Handler)
+
+    @property
+    def url(self):
+        """The link to open. Browsers never send the part after # to a server."""
+        return f"http://{HOST}:{self.server_port}/#token={self.token}"
 
     def server_bind(self):
         socketserver.TCPServer.server_bind(self)  # skips a name lookup, which could use the network

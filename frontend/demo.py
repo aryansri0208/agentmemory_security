@@ -123,7 +123,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         port = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
         with api.Server(str(build(tmp)), port, str(PAGE)) as server:
-            print(f"Open http://{api.HOST}:{server.server_port}/ (press Ctrl+C to stop)", flush=True)
+            print(f"Open {server.url} (press Ctrl+C to stop)", flush=True)
             try:
                 server.serve_forever()
             except KeyboardInterrupt:

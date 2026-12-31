@@ -1,11 +1,29 @@
 // The only file that knows where data comes from. A hosted version replaces this one.
+export class LinkExpired extends Error {}
+
+// The link carries a token after "#". Keep it for this tab only, and out of the address bar and history.
+function takeToken() {
+  const token = new URLSearchParams(location.hash.slice(1)).get("token");
+  if (!token) return false;
+  sessionStorage.setItem("token", token);
+  history.replaceState(null, "", location.pathname);
+  return true;
+}
+takeToken();
+// Opening a new link in a tab that already shows the page changes only the "#" part, so reload by hand.
+addEventListener("hashchange", () => { if (takeToken()) location.reload(); });
+
 async function get(path, args = {}) {
   const query = new URLSearchParams(Object.entries(args).filter(([, v]) => v));
   let response;
   try {
-    response = await fetch(`/api/${path}?${query}`);
+    response = await fetch(`/api/${path}?${query}`, { headers: { "X-Token": sessionStorage.getItem("token") ?? "" } });
   } catch {
     throw new Error("The local server has stopped. Start it again, then reload this page.");
+  }
+  if (response.status === 401) {
+    sessionStorage.removeItem("token");
+    throw new LinkExpired("This page needs the newest link. Open the one printed by the server.");
   }
   if (response.status === 503) throw new Error("No memories recorded yet.");
   if (!response.ok) throw new Error("Could not read the graph.");

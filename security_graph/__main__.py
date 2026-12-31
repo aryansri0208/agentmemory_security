@@ -22,7 +22,7 @@ def main():
         except OSError as e:
             p.error(f"cannot use port {args.port}: {e.strerror}")
         with server:
-            print(f"http://{api.HOST}:{server.server_port}/ (press Ctrl+C to stop)", flush=True)
+            print(f"Open {server.url}\nThis link works until the server stops. Press Ctrl+C to stop.", flush=True)
             try:
                 server.serve_forever()
             except KeyboardInterrupt:

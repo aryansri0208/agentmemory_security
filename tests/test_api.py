@@ -42,7 +42,10 @@ class ApiTest(unittest.TestCase):
         conn.close()
         return expected
 
-    def ask(self, path, method="GET", host=None, **headers):
+    def ask(self, path, method="GET", host=None, token=True, **headers):
+        """`token` is True for the real one, None for none, or a value to send."""
+        if token is not None:
+            headers["X_Token"] = self.server.token if token is True else token
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
         c.putrequest(method, path, skip_host=True)
         for name, value in {"Host": host or f"127.0.0.1:{self.port}", **headers}.items():
@@ -97,6 +100,39 @@ class ApiTest(unittest.TestCase):
         headers = self.ask("/api/graph")[2]
         self.assertIsNone(headers["Access-Control-Allow-Origin"])
         self.assertEqual(headers["Cross-Origin-Resource-Policy"], "same-origin")
+
+    def test_api_needs_the_token(self):
+        self.fill()
+        real = self.server.token
+        for path in ("/api/graph", "/api/status", "/api/trace", "/api/trace?node=nope", "/api/nope",
+                     "/api/graph?token=" + real, "/api/graph?X-Token=" + real):
+            for token in (None, "", "wrong", real[:-1], real + "x", real.swapcase(), "\u00e9"):
+                code, body, _ = self.ask(path, token=token)
+                self.assertEqual((code, json.loads(body)), (401, {"error": "token required"}), (path, token))
+        self.assertEqual(self.ask("/api/graph")[0], 200)
+
+    def test_two_token_headers_are_refused(self):
+        self.fill()
+        self.assertEqual(self.ask("/api/status", x_token="wrong")[0], 401)
+
+    def test_other_sites_are_refused_before_the_token_is_checked(self):
+        self.fill()
+        for token in (None, True):
+            self.assertEqual(self.ask("/api/graph", token=token, Origin="https://evil.example")[0], 403)
+            self.assertEqual(self.ask("/api/graph", token=token, host="evil.example")[0], 403)
+
+    def test_page_files_need_no_token_and_do_not_contain_it(self):
+        for path in ("/", "/app.js"):
+            code, body, headers = self.ask(path, token=None)
+            self.assertEqual(code, 200)
+            self.assertNotIn(self.server.token, body.decode() + str(headers))
+
+    def test_each_server_has_its_own_token(self):
+        other = Server(self.db)
+        self.addCleanup(other.server_close)
+        self.assertNotEqual(other.token, self.server.token)
+        self.assertGreaterEqual(len(other.token), 43)
+        self.assertEqual(other.url, f"http://127.0.0.1:{other.server_port}/#token={other.token}")
 
     def test_links_from_other_sites_open_only_the_page(self):
         self.fill()

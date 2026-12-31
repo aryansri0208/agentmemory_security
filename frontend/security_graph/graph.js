@@ -44,6 +44,7 @@ export function createGraph({ box, headings, onPick }) {
   });
   const moveHeadings = () => labels.forEach((el, i) => { el.style.left = `${cy.pan().x + i * 300 * cy.zoom()}px`; });
   cy.on("viewport resize", moveHeadings);
+  cy.pan({ x: 125, y: 0 }); // so the headings fit before anything is drawn
   cy.on("tap", (e) => onPick(e.target === cy || e.target.isEdge() ? null : e.target.id()));
   cy.on("mouseover", "node", () => { box.style.cursor = "pointer"; });
   cy.on("mouseout", "node", () => { box.style.cursor = ""; });

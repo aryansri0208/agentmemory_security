@@ -1,4 +1,4 @@
-import { getGraph, getStatus, getTrace } from "./data.js";
+import { LinkExpired, getGraph, getStatus, getTrace } from "./data.js";
 import { TRUST, buildModel, moments, visible, when } from "./model.js";
 import { createGraph } from "./graph.js";
 import { el, itemButton, showGroup, showHelp, showNode } from "./details.js";
@@ -28,8 +28,19 @@ async function load() {
     redraw();
     if (selected) await pick(selected);
   } catch (e) {
-    say(e.message);
+    if (!expired(e)) say(e.message);
   }
+}
+
+// The token is missing or old: stop asking, and say what to do. Anything already drawn stays.
+function expired(e) {
+  if (!(e instanceof LinkExpired)) return false;
+  clearInterval(timer);
+  document.removeEventListener("visibilitychange", check);
+  request++; // ignore answers still on their way
+  if (!model) say("");
+  panel.replaceChildren(el("h2", {}, "Open the newest link"), el("p", {}, e.message));
+  return true;
 }
 
 function listProjects(data) {
@@ -83,7 +94,7 @@ async function pick(id) {
     graph.reveal(id);
     showNode(panel, model, model.nodes.get(id), trace, pick);
   } catch (e) {
-    if (mine === request) panel.replaceChildren(el("p", {}, e.message));
+    if (!expired(e) && mine === request) panel.replaceChildren(el("p", {}, e.message));
   }
 }
 
@@ -120,10 +131,10 @@ async function check() {
   try {
     const { events, pending } = await getStatus(), now = `${events}/${pending}`;
     if (now !== seen) { await load(); seen = now; }
-  } catch { /* the page keeps showing what it has */ }
+  } catch (e) { expired(e); /* otherwise the page keeps showing what it has */ }
 }
 document.addEventListener("visibilitychange", check);
-setInterval(check, 10000);
+const timer = setInterval(check, 10000);
 
 function redrawKeepingSelection() {
   if (!model) return;
